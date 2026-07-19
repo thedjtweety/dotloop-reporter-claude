@@ -160,7 +160,7 @@ export default function TermsOfService() {
           <section className="mb-8">
             <h2 className="text-2xl font-semibold text-foreground mb-4">Privacy and Data Protection</h2>
             <p className="text-foreground/90 leading-relaxed">
-              Our collection and use of personal information is governed by our <Link href="/privacy"><a className="text-primary hover:underline">Privacy Policy</a></Link>, which is incorporated into these Terms by reference.
+              Our collection and use of personal information is governed by our <Link href="/privacy" className="text-primary hover:underline">Privacy Policy</Link>, which is incorporated into these Terms by reference.
             </p>
             <p className="text-foreground/90 leading-relaxed mt-3">
               We implement industry-standard security measures, including encryption (TLS 1.2+, AES-256), role-based access control, audit logging, and regular security assessments. However, no system is completely secure. You use the Service at your own risk.
