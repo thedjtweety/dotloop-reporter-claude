@@ -11,7 +11,7 @@ import "./index.css";
 
 const queryClient = new QueryClient();
 
-const redirectToLoginIfUnauthorized = (error: unknown) => {
+const redirectToLoginIfUnauthorized = async (error: unknown) => {
   if (!(error instanceof TRPCClientError)) return;
   if (typeof window === "undefined") return;
 
@@ -23,6 +23,13 @@ const redirectToLoginIfUnauthorized = (error: unknown) => {
 
   // Don't redirect if we're already on the login page
   if (window.location.pathname.includes('login') || window.location.pathname === '/') return;
+
+  // Guest/demo sessions (e.g. "continue without an account") have no Supabase
+  // session at all, so protectedProcedure calls always 401 for them — that's
+  // expected, not a real auth failure. Only redirect when a session exists but
+  // the server still rejected it (a genuinely expired/invalid session).
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session?.access_token) return;
 
   window.location.href = getLoginUrl();
 };
