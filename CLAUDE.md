@@ -143,7 +143,7 @@ All routes are declared in `client/src/App.tsx` in the `SIDEBAR_ROUTES` array. E
 
 #### Reports & Admin
 - `/reporting` → `ReportingComplete` — Custom report builder with 5 starter templates
-- `/data-quality` → `DataValidationRules` — Field completeness ring, validation issues
+- `/data-validation` → `DataValidationRules` — Field completeness ring, validation issues (renamed from `/data-quality` to avoid colliding with the CSV upload's "Data Quality Report" hygiene check on `/upload`)
 - `/audit-log` → `AuditLog`
 - `/admin` → `AdminDashboard` — Users, uploads, rate limits, SSO, webhooks, FUB sync
 - `/settings` → `SettingsComplete` — Full hub with search, tabs, card grid, inline expansion forms, useSettings hook
@@ -448,6 +448,20 @@ DOTLOOP_REDIRECT_URI=http://localhost:3001/api/dotloop/callback
 ```
 
 The app runs in "demo mode" without a database or OAuth configured — just leave those vars as the localhost defaults and click "Load Demo Data" in the UI.
+
+---
+
+## Local dev test account — DELETE BEFORE PRODUCTION LAUNCH
+
+A seeded Supabase auth user exists for exercising authenticated views (dashboard, live loops, etc.) without going through real signup. Created and maintained by [`scripts/seed-test-user.ts`](scripts/seed-test-user.ts) (run via `npx tsx scripts/seed-test-user.ts`; idempotent — safe to re-run).
+
+- **Supabase project:** `https://doiiywpqkdvaxevvuerb.supabase.co` (project ref `doiiywpqkdvaxevvuerb`) — this is the project the account lives in.
+- **Email:** `test-dev@dotloopreport.local`
+- **Password:** not stored here (this repo is public on GitHub). See the `TEST_ACCOUNT_PASSWORD` key in `.env` (gitignored, local only).
+- **Tenant:** tagged `__TEST_ACCOUNT__ Dotloop Reporter Dev Tenant` in the `tenants` table so it's trivially identifiable/filterable in the DB.
+- Seeded with ~59 demo loop records (via `generateDemoData()` from `client/src/lib/demoGenerator.ts`) so the dashboard shows real "Live Dotloop Data" content on login.
+
+**Before Dotloop Reporter has real paying customers on a real production Supabase project: delete this auth user, its `tenants`/`users`/`loops` rows, this section, the `TEST_ACCOUNT_EMAIL`/`TEST_ACCOUNT_PASSWORD` keys in `.env`, and `scripts/seed-test-user.ts` itself.** It must never end up alongside live customer data.
 
 ---
 
