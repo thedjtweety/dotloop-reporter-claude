@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/NotFound";
@@ -40,6 +41,7 @@ import CommissionManagement from "./pages/CommissionManagement";
 import NetCommissionReportPage from "./pages/NetCommissionReportPage";
 import CDABuilderPage from "./pages/CDABuilderPage";
 import CDAHistoryPage from "./pages/CDAHistoryPage";
+import UploadHistoryPage from "./pages/UploadHistory";
 
 // Analytics
 import TrendsPage from "./pages/TrendsPage";
@@ -80,6 +82,7 @@ const SIDEBAR_ROUTES: { path: string; component: React.ComponentType }[] = [
   { path: "/net-commission-report", component: NetCommissionReportPage },
   { path: "/cda-builder",           component: CDABuilderPage },
   { path: "/cda-history",           component: CDAHistoryPage },
+  { path: "/upload-history",        component: UploadHistoryPage },
   { path: "/stuck-deals",           component: StuckDealsPage },
   { path: "/tasks",                 component: TasksPage },
 
@@ -107,7 +110,7 @@ const SIDEBAR_ROUTES: { path: string; component: React.ComponentType }[] = [
 
   // Reports & Admin
   { path: "/reporting",     component: ReportingComplete },
-  { path: "/data-quality",  component: DataValidationRules },
+  { path: "/data-validation",  component: DataValidationRules },
   { path: "/audit-log",     component: AuditLog },
   { path: "/admin",         component: AdminDashboard },
 
@@ -139,12 +142,20 @@ function ProtectedRoute({ component: Component, path }: { component: React.Compo
 
   // /upload is the public demo / CSV entry point — never redirect
   const isPublicPath = path === '/upload';
+  const shouldRedirect = !loading && !isAuthenticated && !isPublicPath;
+
+  // Redirect in an effect, not during render — calling navigate() directly in
+  // the render body triggers "Cannot update a component while rendering a
+  // different component" since it schedules a state update in wouter's router.
+  useEffect(() => {
+    if (shouldRedirect) {
+      navigate('/login');
+    }
+  }, [shouldRedirect, navigate]);
 
   if (loading) return <AuthLoadingSpinner />;
 
-  if (!isAuthenticated && !isPublicPath) {
-    // Redirect to login; store intended destination
-    navigate('/login');
+  if (shouldRedirect) {
     return null;
   }
 
