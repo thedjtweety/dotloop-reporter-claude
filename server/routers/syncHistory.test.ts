@@ -3,6 +3,7 @@ import { syncHistoryRouter } from './syncHistoryProcedures';
 import { getDb } from '../db';
 import { auditLogs } from '../../drizzle/schema';
 import { eq, desc, and } from 'drizzle-orm';
+import { dotloopSyncService } from '../services/dotloopSyncService';
 
 // Mock the database
 vi.mock('../db', () => ({
@@ -12,6 +13,14 @@ vi.mock('../db', () => ({
 // Mock tenant context
 vi.mock('../lib/tenant-context', () => ({
   getTenantIdFromUser: vi.fn().mockResolvedValue(1),
+}));
+
+// triggerManualSync calls out to the real Dotloop sync service - mock it
+// so tests don't attempt a real network sync.
+vi.mock('../services/dotloopSyncService', () => ({
+  dotloopSyncService: {
+    manualSync: vi.fn(),
+  },
 }));
 
 describe('Sync History Router', () => {
@@ -56,18 +65,21 @@ describe('Sync History Router', () => {
     });
 
     it('should return formatted sync logs', async () => {
+      // getLogs() only keeps rows where details.type === 'sync_operation', and
+      // reads details.syncStatus / details.durationMs (not status/duration).
       const mockLogs = [
         {
           id: 1,
           tenantId: 1,
-          action: 'data_exported',
+          action: 'settings_changed',
           createdAt: '2026-04-23T12:00:00.000Z',
           details: JSON.stringify({
-            status: 'completed',
+            type: 'sync_operation',
+            syncStatus: 'completed',
             transactionsFetched: 100,
             transactionsCreated: 50,
             transactionsUpdated: 30,
-            duration: 5000,
+            durationMs: 5000,
           }),
         },
       ];
@@ -94,7 +106,7 @@ describe('Sync History Router', () => {
         transactionsFetched: 100,
         transactionsCreated: 50,
         transactionsUpdated: 30,
-        duration: 5000,
+        durationMs: 5000,
       });
     });
 
@@ -137,33 +149,37 @@ describe('Sync History Router', () => {
         totalTransactionsFetched: 0,
         totalTransactionsCreated: 0,
         totalTransactionsUpdated: 0,
-        averageDuration: 0,
+        averageDurationMs: 0,
         lastSync: null,
       });
     });
 
     it('should calculate stats correctly', async () => {
+      // getStats() only counts rows where details.type === 'sync_operation',
+      // and reads details.syncStatus / details.durationMs (not status/duration).
       const mockLogs = [
         {
           id: 1,
           createdAt: '2026-04-23T12:00:00.000Z',
           details: JSON.stringify({
-            status: 'completed',
+            type: 'sync_operation',
+            syncStatus: 'completed',
             transactionsFetched: 100,
             transactionsCreated: 50,
             transactionsUpdated: 30,
-            duration: 5000,
+            durationMs: 5000,
           }),
         },
         {
           id: 2,
           createdAt: '2026-04-22T12:00:00.000Z',
           details: JSON.stringify({
-            status: 'completed',
+            type: 'sync_operation',
+            syncStatus: 'completed',
             transactionsFetched: 80,
             transactionsCreated: 40,
             transactionsUpdated: 20,
-            duration: 4000,
+            durationMs: 4000,
           }),
         },
       ];
@@ -185,56 +201,95 @@ describe('Sync History Router', () => {
         totalTransactionsFetched: 180,
         totalTransactionsCreated: 90,
         totalTransactionsUpdated: 50,
-        averageDuration: 4500,
+        averageDurationMs: 4500,
       });
     });
   });
 
   describe('triggerManualSync', () => {
     it('should successfully trigger manual sync', async () => {
+      // triggerManualSync() first checks for a valid Dotloop oauthTokens row
+      // (db.select().from(oauthTokens).where(...).limit(1)) before calling
+      // dotloopSyncService.manualSync() - both need mocking, plus insert for
+      // the resulting audit log write.
+      mockDb.select.mockReturnValue({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([{ id: 1, userId: 123, provider: 'dotloop' }]),
+          }),
+        }),
+      });
       mockDb.insert.mockReturnValue({
         values: vi.fn().mockResolvedValue({ insertId: 1 }),
+      });
+      vi.mocked(dotloopSyncService.manualSync).mockResolvedValue({
+        success: true,
+        transactionsFetched: 10,
+        transactionsCreated: 4,
+        transactionsUpdated: 6,
+        errors: [],
       });
 
       const caller = syncHistoryRouter.createCaller({ user: mockCtx.user });
       const result = await caller.triggerManualSync();
 
       expect(result.success).toBe(true);
-      expect(result.message).toContain('Manual sync triggered successfully');
-      expect(result.duration).toBeGreaterThanOrEqual(0);
+      expect(result.message).toContain('Sync completed');
+      expect(result.result.durationMs).toBeGreaterThanOrEqual(0);
     });
 
     it('should handle sync errors', async () => {
+      // Valid token + successful sync, but the audit-log insert that records
+      // the result fails - the whole operation should report failure.
+      mockDb.select.mockReturnValue({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([{ id: 1, userId: 123, provider: 'dotloop' }]),
+          }),
+        }),
+      });
       mockDb.insert.mockReturnValue({
         values: vi.fn().mockRejectedValue(new Error('Insert failed')),
+      });
+      vi.mocked(dotloopSyncService.manualSync).mockResolvedValue({
+        success: true,
+        transactionsFetched: 10,
+        transactionsCreated: 4,
+        transactionsUpdated: 6,
+        errors: [],
       });
 
       const caller = syncHistoryRouter.createCaller({ user: mockCtx.user });
       const result = await caller.triggerManualSync();
 
       expect(result.success).toBe(false);
-      expect(result.message).toContain('Failed to trigger manual sync');
+      expect(result.message).toContain('Sync failed');
+      expect(result.message).toContain('Insert failed');
     });
   });
 
   describe('getLogDetails', () => {
     it('should return log details', async () => {
+      // getLogDetails() reads details.syncStatus / details.durationMs (not
+      // status/duration), and chains .where(...).limit(1) after .from(...).
       const mockLog = {
         id: 1,
         tenantId: 1,
         createdAt: '2026-04-23T12:00:00.000Z',
         details: JSON.stringify({
-          status: 'completed',
+          syncStatus: 'completed',
           transactionsFetched: 100,
           transactionsCreated: 50,
           transactionsUpdated: 30,
-          duration: 5000,
+          durationMs: 5000,
         }),
       };
 
       mockDb.select.mockReturnValue({
         from: vi.fn().mockReturnValue({
-          where: vi.fn().mockResolvedValue([mockLog]),
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([mockLog]),
+          }),
         }),
       });
 
@@ -247,14 +302,16 @@ describe('Sync History Router', () => {
         transactionsFetched: 100,
         transactionsCreated: 50,
         transactionsUpdated: 30,
-        duration: 5000,
+        durationMs: 5000,
       });
     });
 
     it('should return null when log not found', async () => {
       mockDb.select.mockReturnValue({
         from: vi.fn().mockReturnValue({
-          where: vi.fn().mockResolvedValue([]),
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([]),
+          }),
         }),
       });
 
