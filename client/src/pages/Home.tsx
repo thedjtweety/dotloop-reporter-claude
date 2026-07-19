@@ -15,7 +15,7 @@ import { trpc } from '@/lib/trpc';
 import { globalRequestQueue, isRateLimitError } from '@/lib/requestQueue';
 import RateLimitModal from '@/components/RateLimitModal';
 import Footer from '@/components/Footer';
-import { Upload, TrendingUp, Home as HomeIcon, DollarSign, Calendar, Percent, Settings, ArrowLeft, AlertCircle, Trophy, CheckCircle } from 'lucide-react';
+import { Upload, TrendingUp, Home as HomeIcon, DollarSign, Calendar, Percent, Settings, ArrowLeft, AlertCircle, Trophy, CheckCircle, X, ClipboardList } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   AlertDialog,
@@ -33,6 +33,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { DateRange } from 'react-day-picker';
 import {
   parseCSV,
+  parseCSVRaw,
+  analyzeHeaders,
   calculateMetrics,
   getPipelineData,
   getLeadSourceData,
@@ -44,6 +46,7 @@ import {
   DashboardMetrics,
   AgentMetrics,
 } from '@/lib/csvParser';
+import { MAPPING_STORAGE_VERSION } from '@/lib/dotloopFieldMap';
 import { validateCSVFile, ValidationResult } from '@/lib/csvValidator';
 import { applyPlansToAllAgents } from '@/lib/commissionCalculator';
 import { PipelineFunnelChart } from '@/components/PipelineFunnelChart';
@@ -101,7 +104,6 @@ import CommissionManagementPanel from '@/components/CommissionManagementPanel';
 import DataValidationReport from '@/components/DataValidationReport';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { ModeToggle } from '@/components/ModeToggle';
-import DotloopAccountSwitcher from '@/components/DotloopAccountSwitcher';
 import ModernHeader from '@/components/ModernHeader';
 import MetricCardModern from '@/components/MetricCardModern';
 import TabAnimation from '@/components/TabAnimation';
@@ -114,7 +116,7 @@ import { useTransactionData } from '@/contexts/TransactionDataContext';
 
 import { FilterProvider, useFilters } from '@/contexts/FilterContext';
 import FilterBadge from '@/components/FilterBadge';
-import { validateCSVData, ValidationReport } from '@/lib/csvValidation';
+import { validateCSVData, hasActionableIssues, ValidationReport } from '@/lib/csvValidation';
 import CSVValidationReport from '@/components/CSVValidationReport';
 import DataQualityGuide from '@/components/DataQualityGuide';
 import toast, { Toaster } from 'react-hot-toast';
@@ -132,7 +134,12 @@ function HomeContent() {
   // To implement login/logout functionality, simply call logout() or redirect to getLoginUrl()
   let { user, loading, error, isAuthenticated, logout } = useAuth();
   const { filters, addFilter } = useFilters();
-  const { setTransactionData, setComparisonDataSet, comparisonMode, toggleComparisonMode, metrics: contextMetrics, allRecords: contextAllRecords } = useTransactionData();
+  const {
+    setTransactionData, setComparisonDataSet, comparisonMode, toggleComparisonMode,
+    metrics: contextMetrics, allRecords: contextAllRecords,
+    validationReport, setValidationReport, showValidationBanner, setShowValidationBanner,
+    showValidationReport, setShowValidationReport,
+  } = useTransactionData();
   const { settings: appSettings } = useSettings();
 
   const [location, setLocation] = useLocation();
@@ -208,7 +215,7 @@ function HomeContent() {
   // Import Wizard State
   const [showMapping, setShowMapping] = useState(false);
   const [showFieldMapper, setShowFieldMapper] = useState(false);
-  const [pendingFile, setPendingFile] = useState<{ headers: string[], data: any[][] } | null>(null);
+  const [pendingFile, setPendingFile] = useState<{ headers: string[], data: Record<string, string>[] } | null>(null);
   const [csvHeaders, setCsvHeaders] = useState<string[]>([]);
   const [rawCsvData, setRawCsvData] = useState<any[]>([]);
   const [customMapping, setCustomMapping] = useState<FieldMapping>({});
@@ -220,14 +227,12 @@ function HomeContent() {
   // CSV Validation State
   const [validationResult, setValidationResult] = useState<ValidationResult | null>(null);
   const [showValidationError, setShowValidationError] = useState(false);
-  
+
   // Upload Progress State
   const [showProgress, setShowProgress] = useState(false);
   const [uploadFileName, setUploadFileName] = useState('');
   const [uploadFileSize, setUploadFileSize] = useState('');
   const uploadProgress = useUploadProgress();
-  const [showValidationReport, setShowValidationReport] = useState(false);
-  const [validationReport, setValidationReport] = useState<ValidationReport | null>(null);
 
   // Commission Management Panel State
   const [commissionManagementTab, setCommissionManagementTab] = useState('plans');
@@ -258,7 +263,17 @@ function HomeContent() {
   }, []);
 
   useEffect(() => {
-    const saved = localStorage.getItem('dotloop_field_mapping');
+    const storageKey = `dotloop_field_mapping_${MAPPING_STORAGE_VERSION}`;
+    let saved = localStorage.getItem(storageKey);
+    if (!saved) {
+      // One-time migration from unversioned key
+      const old = localStorage.getItem('dotloop_field_mapping');
+      if (old) {
+        saved = old;
+        localStorage.setItem(storageKey, old);
+        localStorage.removeItem('dotloop_field_mapping');
+      }
+    }
     if (saved) {
       try {
         setCustomMapping(JSON.parse(saved));
@@ -393,6 +408,13 @@ function HomeContent() {
       agentMetrics: agentMetricsWithPlans,
       fileName: uploadFileName || 'Uploaded CSV',
     });
+
+    // Re-run validation so reloads from history surface the same data quality banner as fresh uploads
+    const report = validateCSVData(file.name, file.data, undefined);
+    setValidationReport(report);
+    if (hasActionableIssues(report)) {
+      setShowValidationBanner(true);
+    }
   };
 
   const handleRecentDelete = async (id: string, e: React.MouseEvent) => {
@@ -712,40 +734,67 @@ function HomeContent() {
       
       const parsingStartTime = Date.now();
       const text = await file.text();
+
+      // Analyze headers before parsing to decide FieldMapper activation
+      const { headers: rawHeaders, rows: rawRows } = parseCSVRaw(text);
+      const { unmatched, fuzzy } = analyzeHeaders(rawHeaders);
+
+      // BLOCKING: unmatched headers require user resolution before data loads
+      if (unmatched.length > 0) {
+        setCsvHeaders(rawHeaders);
+        setPendingFile({ headers: rawHeaders, data: rawRows });
+        setShowFieldMapper(true);
+        if (shouldShowProgress) setShowProgress(false);
+        setIsLoading(false);
+        return;
+      }
+
       const records = parseCSV(text, (progress, message) => {
         if (shouldShowProgress) {
           uploadProgress.updateProgress('parsing', progress, message);
         }
       });
       performanceMetrics.parsingTimeMs = Date.now() - parsingStartTime;
-      
+
+      if (records.length === 0) {
+        if (shouldShowProgress) setShowProgress(false);
+        toast.error('No data rows found — your file may be empty or contain only a header row. Check that your Dotloop export included transactions and try again.', {
+          duration: 6000,
+          position: 'top-center',
+        });
+        setIsLoading(false);
+        return;
+      }
+
       if (shouldShowProgress) {
         uploadProgress.completeStage('parsing', `Parsed ${records.length} records`);
       }
-      
+
       // Step 3: Complete - no database upload needed for MVP
       if (shouldShowProgress) {
         uploadProgress.startStage('upload', 'Processing complete');
         uploadProgress.completeStage('upload', 'Ready to analyze');
       }
-      
+
       performanceMetrics.totalTimeMs = Date.now() - overallStartTime;
-      
-      // Generate validation report (store but don't show - let dashboard load first)
-      const report = validateCSVData(file.name, records);
+
+      // Generate validation report; show persistent banner if errors/warnings found
+      const report = validateCSVData(file.name, records, rawHeaders, rawRows);
       setValidationReport(report);
-      // setShowValidationReport(true); // Commented out - show dashboard first, user can view data health tab
-      
+      if (hasActionableIssues(report)) {
+        setShowValidationBanner(true);
+      }
+
       // Process the records for immediate display
       const calculatedMetrics = calculateMetrics(records);
       const metrics3 = calculateAgentMetrics(records);
       const agentMetricsWithPlans = applyPlansToAllAgents(metrics3, records);
-      
+
       setAllRecords(records);
       setFilteredRecords(records);
       setMetrics(calculatedMetrics);
       setAgentMetrics(agentMetricsWithPlans);
-      
+
       // Update context to trigger sidebar and hide upload section
       setTransactionData({
         allRecords: records,
@@ -754,7 +803,15 @@ function HomeContent() {
         agentMetrics: agentMetricsWithPlans,
         fileName: file.name,
       });
-      
+
+      // NON-BLOCKING: fuzzy-only headers show FieldMapper as a review panel
+      // (data is already loaded above; user can confirm or adjust mappings)
+      if (fuzzy.length > 0) {
+        setCsvHeaders(rawHeaders);
+        setPendingFile({ headers: rawHeaders, data: rawRows });
+        setShowFieldMapper(true);
+      }
+
       setIsLoading(false);
       
       // Trigger scroll to dashboard after a longer delay to ensure render complete
@@ -814,25 +871,39 @@ function HomeContent() {
     return Math.round((bytes / Math.pow(k, i)) * 100) / 100 + ' ' + sizes[i];
   };
 
-  const processWithMapping = (data: any[], mapping: FieldMapping) => {
-    const processed = data.map(row => {
-      const newRow: any = { ...row };
-      
-      // Apply mapping
-      Object.entries(mapping).forEach(([standardField, csvHeader]) => {
-        if (csvHeader && row[csvHeader] !== undefined) {
-          newRow[standardField] = row[csvHeader];
-        }
-      });
+  const processWithMapping = (data: Record<string, string>[], mapping: FieldMapping) => {
+    // Pass the user's explicit mapping directly to normalizeRecord so it takes
+    // priority over resolveHeader() for any field the user explicitly assigned.
+    const processed = data
+      .map((row) => normalizeRecord(row, mapping))
+      .filter((record): record is DotloopRecord => record !== null);
 
-      return normalizeRecord(newRow);
-    }).filter((record): record is DotloopRecord => record !== null);
+    const calculatedMetrics = calculateMetrics(processed);
+    const agentMetrics4 = calculateAgentMetrics(processed);
+    const agentMetricsWithPlans = applyPlansToAllAgents(agentMetrics4, processed);
 
     setAllRecords(processed);
     setFilteredRecords(processed);
-    setMetrics(calculateMetrics(processed));
-    const metrics4 = calculateAgentMetrics(processed);
-    setAgentMetrics(applyPlansToAllAgents(metrics4, processed));
+    setMetrics(calculatedMetrics);
+    setAgentMetrics(agentMetricsWithPlans);
+    setTransactionData({
+      allRecords: processed,
+      filteredRecords: processed,
+      metrics: calculatedMetrics,
+      agentMetrics: agentMetricsWithPlans,
+      fileName: uploadFileName || 'Uploaded CSV',
+    });
+
+    // Run validation with the raw headers/rows from pendingFile
+    const rawHdrs = pendingFile?.headers;
+    const rawRows = pendingFile?.data;
+    const fileName = uploadFileName || 'Uploaded CSV';
+    const report = validateCSVData(fileName, processed, rawHdrs, rawRows);
+    setValidationReport(report);
+    if (hasActionableIssues(report)) {
+      setShowValidationBanner(true);
+    }
+
     setIsLoading(false);
     setShowMapping(false);
     setShowFieldMapper(false);
@@ -844,6 +915,7 @@ function HomeContent() {
   if (shouldShowEmptyState) {
     return (
       <div className="min-h-screen bg-background flex flex-col pb-16">
+        <Toaster />
         <ModernHeader dateRange={dateRange} setDateRange={setDateRange} title="Dotloop Reporter" onDemoClick={handleDemoMode} isDemoLoading={isLoading} />
 
         <main className="flex-1 container flex items-center justify-center py-8">
@@ -996,22 +1068,6 @@ function HomeContent() {
           </DialogContent>
         </Dialog>
 
-        {/* CSV Validation Report Dialog */}
-        <Dialog open={showValidationReport} onOpenChange={setShowValidationReport}>
-          <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
-            {validationReport && (
-              <CSVValidationReport
-                report={validationReport}
-                onProceed={() => setShowValidationReport(false)}
-                onReview={() => {
-                  // Could open detailed review modal if needed
-                  console.log('Review validation details');
-                }}
-              />
-            )}
-          </DialogContent>
-        </Dialog>
-
         {/* CSV Validation Error Dialog */}
         <Dialog open={showValidationError} onOpenChange={setShowValidationError}>
           <DialogContent className="max-w-4xl max-h-[80vh] overflow-y-auto">
@@ -1060,7 +1116,7 @@ function HomeContent() {
               headers={csvHeaders}
               onSave={(mapping) => {
                 setCustomMapping(mapping);
-                localStorage.setItem('dotloop_field_mapping', JSON.stringify(mapping));
+                localStorage.setItem(`dotloop_field_mapping_${MAPPING_STORAGE_VERSION}`, JSON.stringify(mapping));
                 if (pendingFile) {
                   processWithMapping(pendingFile.data, mapping);
                 }
@@ -1073,19 +1129,54 @@ function HomeContent() {
 
         {/* CSV Preparation Guide Modal */}
         <CSVPreparationGuide isOpen={showCSVGuide} onClose={() => setShowCSVGuide(false)} />
+
+        {/* Data quality banner — shown below upload zone when issues found */}
+        {showValidationBanner && validationReport && hasActionableIssues(validationReport) && (
+          <div className="container mb-4">
+            <div className="flex items-center gap-3 px-4 py-3 bg-yellow-500/10 border border-yellow-500/30 rounded-lg text-sm">
+              <AlertCircle className="w-4 h-4 text-yellow-500 shrink-0" />
+              <span className="flex-1 text-foreground">
+                Data quality issues found in <strong>{validationReport.fileName}</strong> —{' '}
+                {validationReport.criticalIssues} error{validationReport.criticalIssues !== 1 ? 's' : ''},{' '}
+                {validationReport.warnings} warning{validationReport.warnings !== 1 ? 's' : ''}.{' '}
+                <button
+                  onClick={() => setShowValidationReport(true)}
+                  className="underline text-yellow-600 hover:text-yellow-500"
+                >
+                  View Report →
+                </button>
+              </span>
+              <button
+                onClick={() => { setShowValidationBanner(false); setShowValidationReport(false); }}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Persistent, low-key entry point to the data quality report — visible
+            whenever a report exists, even if it's info-only and the banner is
+            suppressed/dismissed. */}
+        {validationReport && validationReport.issues.length > 0 && (
+          <div className="container mb-4 flex justify-end">
+            <button
+              onClick={() => setShowValidationReport(true)}
+              className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
+            >
+              <ClipboardList className="w-3.5 h-3.5" />
+              Data Quality Report
+            </button>
+          </div>
+        )}
+
         <CSVValidationReportModal
           isOpen={showValidationReport}
           report={validationReport}
           onClose={() => setShowValidationReport(false)}
           onProceed={() => {
             setShowValidationReport(false);
-            // Scroll to dashboard section after a brief delay
-            setTimeout(() => {
-              const dashboardSection = document.getElementById('dashboard-section');
-              if (dashboardSection) {
-                dashboardSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
-              }
-            }, 300);
           }}
         />
 
@@ -1113,7 +1204,46 @@ function HomeContent() {
       <main id="dashboard-section" className="flex-1 overflow-y-auto container py-6 sm:py-8 md:py-10 px-4 sm:px-6 md:px-8">
         {/* Filter Badge */}
         <FilterBadge />
-        
+
+        {/* Data quality banner — persists after upload when issues found */}
+        {showValidationBanner && validationReport && hasActionableIssues(validationReport) && (
+          <div className="mb-6 flex items-center gap-3 px-4 py-3 bg-yellow-500/10 border border-yellow-500/30 rounded-lg text-sm">
+            <AlertCircle className="w-4 h-4 text-yellow-500 shrink-0" />
+            <span className="flex-1 text-foreground">
+              Data quality issues found in <strong>{validationReport.fileName}</strong> —{' '}
+              {validationReport.criticalIssues} error{validationReport.criticalIssues !== 1 ? 's' : ''},{' '}
+              {validationReport.warnings} warning{validationReport.warnings !== 1 ? 's' : ''}.{' '}
+              <button
+                onClick={() => setShowValidationReport(true)}
+                className="underline text-yellow-600 hover:text-yellow-500"
+              >
+                View Report →
+              </button>
+            </span>
+            <button
+              onClick={() => { setShowValidationBanner(false); setShowValidationReport(false); }}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Persistent, low-key entry point to the data quality report — visible
+            whenever a report exists, even if it's info-only and the banner is
+            suppressed/dismissed. */}
+        {validationReport && validationReport.issues.length > 0 && (
+          <div className="mb-4 flex justify-end">
+            <button
+              onClick={() => setShowValidationReport(true)}
+              className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
+            >
+              <ClipboardList className="w-3.5 h-3.5" />
+              Data Quality Report
+            </button>
+          </div>
+        )}
+
         {/* Pipeline Pulse Dashboard */}
         {contextMetrics && contextAllRecords.length > 0 && (
           <div ref={dashboardRef} className="mb-12 space-y-8" data-tour="pipeline-pulse">
@@ -1707,6 +1837,14 @@ function HomeContent() {
           transactions={analyticsDrillDownTransactions}
         />
       )}
+
+      {/* Data Quality Report Modal */}
+      <CSVValidationReportModal
+        isOpen={showValidationReport}
+        report={validationReport}
+        onClose={() => setShowValidationReport(false)}
+        onProceed={() => setShowValidationReport(false)}
+      />
     </div>
   );
 }
