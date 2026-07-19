@@ -51,11 +51,12 @@ export default function SalesTimelineChart({ data, allRecords = [], onDataPointC
   };
 
   // Calculate summary statistics
+  const hasData = data.length > 0;
   const stats = {
-    average: Math.round(data.reduce((sum, d) => sum + d.value, 0) / data.length),
-    highest: data.reduce((max, d) => (d.value > max.value ? d : max)),
-    lowest: data.reduce((min, d) => (d.value < min.value ? d : min)),
-    range: Math.max(...data.map(d => d.value)) - Math.min(...data.map(d => d.value)),
+    average: hasData ? Math.round(data.reduce((sum, d) => sum + d.value, 0) / data.length) : 0,
+    highest: hasData ? data.reduce((max, d) => (d.value > max.value ? d : max)) : null,
+    lowest: hasData ? data.reduce((min, d) => (d.value < min.value ? d : min)) : null,
+    range: hasData ? Math.max(...data.map(d => d.value)) - Math.min(...data.map(d => d.value)) : 0,
   };
 
   const handlePeriodClick = (period: ChartData) => {
@@ -152,8 +153,17 @@ ${selectedPeriod.value > stats.average ? 'above' : 'below'} the average of $${(s
         </Button>
       </div>
 
+      {/* Empty State */}
+      {!hasData && (
+        <div className="w-full h-64 sm:h-72 md:h-80 bg-card border border-border rounded-lg flex flex-col items-center justify-center gap-2 text-center p-6">
+          <TrendingUp className="w-8 h-8 text-muted-foreground" />
+          <p className="text-foreground font-medium">No sales data for this range</p>
+          <p className="text-sm text-muted-foreground">Try a different date range or filter.</p>
+        </div>
+      )}
+
       {/* Chart View */}
-      {viewMode === 'chart' && (
+      {hasData && viewMode === 'chart' && (
         <div className="w-full h-64 sm:h-72 md:h-80 landscape:h-40 landscape:h-40 bg-card border border-border rounded-lg p-2 sm:p-4">
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart data={data} margin={{ top: 20, right: 30, left: 0, bottom: 60 }}>
@@ -176,7 +186,7 @@ ${selectedPeriod.value > stats.average ? 'above' : 'below'} the average of $${(s
       )}
 
       {/* Heatmap View */}
-      {viewMode === 'heatmap' && (
+      {hasData && viewMode === 'heatmap' && (
         <div className="bg-card border border-border rounded-lg p-4 space-y-4">
           <div className="flex flex-wrap gap-2">
             {data.map((period) => (
@@ -210,7 +220,7 @@ ${selectedPeriod.value > stats.average ? 'above' : 'below'} the average of $${(s
       )}
 
       {/* Summary View */}
-      {viewMode === 'summary' && (
+      {hasData && viewMode === 'summary' && (
         <div className="space-y-4">
           {/* Summary Stats */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -220,13 +230,13 @@ ${selectedPeriod.value > stats.average ? 'above' : 'below'} the average of $${(s
             </Card>
             <Card className="p-4">
               <div className="text-xs text-muted-foreground mb-2">Best Period</div>
-              <div className="text-2xl font-bold text-emerald-500">{stats.highest.label}</div>
-              <div className="text-xs text-muted-foreground">{(stats.highest.value / 1000000).toFixed(1)}M</div>
+              <div className="text-2xl font-bold text-emerald-500">{stats.highest?.label ?? '—'}</div>
+              <div className="text-xs text-muted-foreground">{((stats.highest?.value ?? 0) / 1000000).toFixed(1)}M</div>
             </Card>
             <Card className="p-4">
               <div className="text-xs text-muted-foreground mb-2">Worst Period</div>
-              <div className="text-2xl font-bold text-orange-500">{stats.lowest.label}</div>
-              <div className="text-xs text-muted-foreground">{(stats.lowest.value / 1000000).toFixed(1)}M</div>
+              <div className="text-2xl font-bold text-orange-500">{stats.lowest?.label ?? '—'}</div>
+              <div className="text-xs text-muted-foreground">{((stats.lowest?.value ?? 0) / 1000000).toFixed(1)}M</div>
             </Card>
             <Card className="p-4">
               <div className="text-xs text-muted-foreground mb-2">Range</div>

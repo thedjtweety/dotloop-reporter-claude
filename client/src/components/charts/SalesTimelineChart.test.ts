@@ -38,6 +38,46 @@ const mockRecords: DotloopRecord[] = [
   } as DotloopRecord,
 ];
 
+// Mirrors the guarded `stats` computation in SalesTimelineChart.tsx after the
+// empty-array reduce crash fix ("Reduce of empty array with no initial value").
+function computeStats(data: ChartData[]) {
+  const hasData = data.length > 0;
+  return {
+    average: hasData ? Math.round(data.reduce((sum, d) => sum + d.value, 0) / data.length) : 0,
+    highest: hasData ? data.reduce((max, d) => (d.value > max.value ? d : max)) : null,
+    lowest: hasData ? data.reduce((min, d) => (d.value < min.value ? d : min)) : null,
+    range: hasData ? Math.max(...data.map(d => d.value)) - Math.min(...data.map(d => d.value)) : 0,
+  };
+}
+
+describe('SalesTimelineChart - Empty Data Handling (crash fix)', () => {
+  it('does not throw when data is an empty array', () => {
+    expect(() => computeStats([])).not.toThrow();
+  });
+
+  it('returns null highest/lowest and zeroed average/range for an empty array', () => {
+    const stats = computeStats([]);
+    expect(stats.highest).toBeNull();
+    expect(stats.lowest).toBeNull();
+    expect(stats.average).toBe(0);
+    expect(stats.range).toBe(0);
+  });
+
+  it('still computes correct highest/lowest/average/range for non-empty data', () => {
+    const stats = computeStats(mockChartData);
+    expect(stats.highest?.label).toBe('2024-03'); // 700M is the max
+    expect(stats.lowest?.label).toBe('2024-01'); // 500M is the min
+    expect(stats.average).toBe(Math.round((500000000 + 600000000 + 700000000 + 550000000) / 4));
+    expect(stats.range).toBe(700000000 - 500000000);
+  });
+
+  it('handles a single-record array without throwing', () => {
+    const stats = computeStats([mockChartData[0]]);
+    expect(stats.highest?.label).toBe('2024-01');
+    expect(stats.lowest?.label).toBe('2024-01');
+  });
+});
+
 describe('SalesTimelineChart - Period Comparison Feature', () => {
   it('should calculate percentage change between two periods correctly', () => {
     const period1 = mockChartData[2]; // 700M
