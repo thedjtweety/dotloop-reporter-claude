@@ -35,6 +35,7 @@ import AgentComparisonBars from './AgentComparisonBars';
 import { BarChart3 } from 'lucide-react';
 import { trpc } from '@/lib/trpc';
 import { useModalContext } from '@/contexts/ModalContext';
+import { useAuth } from '@/_core/hooks/useAuth';
 
 interface AgentLeaderboardProps {
   agents: AgentMetrics[];
@@ -62,8 +63,14 @@ export default function AgentLeaderboardWithExport({ agents = [], records = [], 
   const [viewMode, setViewMode] = useState<'table' | 'bars'>('table');
   const [localAssignments, setLocalAssignments] = useState<Array<{agentName: string; planId?: string; planName?: string}>>([]);
 
-  // Fetch assignments from database via tRPC
-  const { data: dbAssignments, refetch: refetchAssignments } = trpc.commission.getAssignments.useQuery();
+  // Fetch assignments from database via tRPC — only for real (authenticated) sessions.
+  // Guest/demo sessions have no server-side assignments; agentHasCommissionPlan() and
+  // getAgentPlanName() below already fall back to the agentAssignments prop (populated
+  // client-side by demo data generation) when localAssignments stays empty.
+  const { isAuthenticated } = useAuth();
+  const { data: dbAssignments, refetch: refetchAssignments } = trpc.commission.getAssignments.useQuery(undefined, {
+    enabled: isAuthenticated,
+  });
 
   // Sync database assignments with local state
   useEffect(() => {
@@ -78,8 +85,8 @@ export default function AgentLeaderboardWithExport({ agents = [], records = [], 
   // Listen for custom event when assignments change in the same tab
   useEffect(() => {
     const handleAssignmentUpdate = () => {
-      // Refetch assignments from database
-      refetchAssignments?.();
+      // Refetch assignments from database (no-op for guest sessions — nothing to refetch)
+      if (isAuthenticated) refetchAssignments?.();
     };
 
     window.addEventListener('commission-assignment-updated', handleAssignmentUpdate);
@@ -87,7 +94,7 @@ export default function AgentLeaderboardWithExport({ agents = [], records = [], 
     return () => {
       window.removeEventListener('commission-assignment-updated', handleAssignmentUpdate);
     };
-  }, [refetchAssignments]);
+  }, [refetchAssignments, isAuthenticated]);
 
 
 
