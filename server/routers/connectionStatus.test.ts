@@ -35,15 +35,17 @@ describe('Connection Status Router', () => {
       
       mockDb.select.mockReturnValue({
         from: vi.fn().mockReturnValue({
-          where: vi.fn().mockResolvedValue([
-            {
-              userId: 123,
-              accessToken: 'valid-token',
-              tokenExpiresAt: futureDate,
-              createdAt: new Date().toISOString(),
-              lastUsedAt: new Date().toISOString(),
-            },
-          ]),
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([
+              {
+                userId: 123,
+                accessToken: 'valid-token',
+                tokenExpiresAt: futureDate,
+                createdAt: new Date().toISOString(),
+                lastUsedAt: new Date().toISOString(),
+              },
+            ]),
+          }),
         }),
       });
 
@@ -58,7 +60,9 @@ describe('Connection Status Router', () => {
     it('should return not connected when no token exists', async () => {
       mockDb.select.mockReturnValue({
         from: vi.fn().mockReturnValue({
-          where: vi.fn().mockResolvedValue([]),
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([]),
+          }),
         }),
       });
 
@@ -71,17 +75,19 @@ describe('Connection Status Router', () => {
 
     it('should return not connected when token is expired', async () => {
       const pastDate = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-      
+
       mockDb.select.mockReturnValue({
         from: vi.fn().mockReturnValue({
-          where: vi.fn().mockResolvedValue([
-            {
-              userId: 123,
-              accessToken: 'expired-token',
-              tokenExpiresAt: pastDate,
-              createdAt: new Date().toISOString(),
-            },
-          ]),
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([
+              {
+                userId: 123,
+                accessToken: 'expired-token',
+                tokenExpiresAt: pastDate,
+                createdAt: new Date().toISOString(),
+              },
+            ]),
+          }),
         }),
       });
 
@@ -94,7 +100,9 @@ describe('Connection Status Router', () => {
     it('should handle database errors gracefully', async () => {
       mockDb.select.mockReturnValue({
         from: vi.fn().mockReturnValue({
-          where: vi.fn().mockRejectedValue(new Error('DB Error')),
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockRejectedValue(new Error('DB Error')),
+          }),
         }),
       });
 
@@ -145,12 +153,16 @@ describe('Connection Status Router', () => {
       expect(result.url).toContain('client_id=test-client-id');
       expect(result.url).toContain('redirect_uri=');
       expect(result.url).toContain('response_type=code');
-      expect(result.url).toContain('scope=read+write');
+      // No scope param - Dotloop's /oauth/authorize rejects any scope param
+      // with invalid_scope (see the same note in dotloopOAuthRouter.ts).
     });
 
     it('should handle missing OAuth credentials', async () => {
-      process.env.DOTLOOP_CLIENT_ID = undefined;
-      process.env.DOTLOOP_REDIRECT_URI = undefined;
+      // Assigning `undefined` to a process.env value coerces to the string
+      // "undefined" (truthy), which wouldn't actually exercise the missing-
+      // credentials path - delete the keys instead.
+      delete process.env.DOTLOOP_CLIENT_ID;
+      delete process.env.DOTLOOP_REDIRECT_URI;
 
       const caller = connectionStatusRouter.createCaller({ user: mockCtx.user });
       const result = await caller.getReconnectUrl();
@@ -166,14 +178,16 @@ describe('Connection Status Router', () => {
       const futureDate = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
       mockDb.select.mockReturnValue({
         from: vi.fn().mockReturnValue({
-          where: vi.fn().mockResolvedValue([
-            {
-              userId: 123,
-              accessToken: 'valid-token',
-              tokenExpiresAt: futureDate,
-              createdAt: new Date().toISOString(),
-            },
-          ]),
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([
+              {
+                userId: 123,
+                accessToken: 'valid-token',
+                tokenExpiresAt: futureDate,
+                createdAt: new Date().toISOString(),
+              },
+            ]),
+          }),
         }),
       });
 
@@ -192,7 +206,9 @@ describe('Connection Status Router', () => {
       // Step 3: Check status after disconnect (not connected)
       mockDb.select.mockReturnValue({
         from: vi.fn().mockReturnValue({
-          where: vi.fn().mockResolvedValue([]),
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([]),
+          }),
         }),
       });
 
