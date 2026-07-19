@@ -60,7 +60,9 @@ export const dataValidationRouter = router({
       logs.forEach(log => {
         const details = log.details ? JSON.parse(log.details) : {};
         if (details.type === 'validation_rule' && details.rule) {
-          rules.push(details.rule);
+          // JSON.parse doesn't restore Date instances - createdAt comes back
+          // as a string and needs reconstructing.
+          rules.push({ ...details.rule, createdAt: new Date(details.rule.createdAt) });
         }
       });
 

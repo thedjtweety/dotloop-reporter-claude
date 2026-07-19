@@ -17,8 +17,33 @@ describe('Data Validation Router', () => {
   let mockCtx: any;
 
   beforeEach(() => {
+    // getRules() reads previously-saved rules back out of auditLogs rows
+    // (db.select().from(auditLogs).where(...)), so the mock needs to return
+    // a chainable query builder, not a bare vi.fn(). This seed row mirrors
+    // what saveRule() actually writes (details is a JSON string wrapping
+    // { type: 'validation_rule', rule: {...} }).
     mockDb = {
-      select: vi.fn(),
+      select: vi.fn().mockReturnValue({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockResolvedValue([
+            {
+              details: JSON.stringify({
+                type: 'validation_rule',
+                rule: {
+                  id: 'rule-seed-1',
+                  field: 'loopName',
+                  type: 'required',
+                  operator: 'exists',
+                  value: '',
+                  errorMessage: 'Loop name is required',
+                  isActive: true,
+                  createdAt: new Date().toISOString(),
+                },
+              }),
+            },
+          ]),
+        }),
+      }),
       insert: vi.fn(),
     };
 
@@ -127,8 +152,12 @@ describe('Data Validation Router', () => {
         values: vi.fn().mockResolvedValue({ insertId: 1 }),
       });
 
+      // Distinct ID from the 'rule-123' created in the saveRule tests above -
+      // this suite shares dataValidationProcedures' module-level rulesStore
+      // across tests, so reusing that ID here would delete the rule the
+      // later validateData tests depend on.
       const caller = dataValidationRouter.createCaller({ user: mockCtx.user });
-      const result = await caller.deleteRule({ ruleId: 'rule-123' });
+      const result = await caller.deleteRule({ ruleId: 'rule-to-delete' });
 
       expect(result.success).toBe(true);
       expect(result.message).toContain('deleted successfully');
@@ -140,7 +169,7 @@ describe('Data Validation Router', () => {
       });
 
       const caller = dataValidationRouter.createCaller({ user: mockCtx.user });
-      const result = await caller.deleteRule({ ruleId: 'rule-123' });
+      const result = await caller.deleteRule({ ruleId: 'rule-to-delete' });
 
       expect(result.success).toBe(false);
       expect(result.message).toContain('Failed to delete');
