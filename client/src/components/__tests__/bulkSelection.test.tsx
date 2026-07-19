@@ -3,11 +3,20 @@
  * Tests for checkbox selection, Select All, and bulk export functionality
  */
 
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import TransactionTable from '../TransactionTable';
 import BulkActionsToolbar from '../BulkActionsToolbar';
+import { CDAProvider } from '@/contexts/CDAContext';
 import { DotloopRecord } from '@/lib/csvParser';
+
+// TransactionTable renders ExpandableTransactionRow, which calls useCDAPanel() —
+// every render below needs a CDAProvider ancestor.
+afterEach(cleanup);
+
+// jsdom doesn't implement Blob object URLs; the CSV/Excel export paths call these.
+URL.createObjectURL = vi.fn(() => 'blob:mock-url');
+URL.revokeObjectURL = vi.fn();
 
 describe('Bulk Selection Features', () => {
   const mockTransactions: DotloopRecord[] = [
@@ -146,13 +155,15 @@ describe('Bulk Selection Features', () => {
     it('should render checkbox column when onSelectionChange is provided', () => {
       const mockSelectionChange = vi.fn();
       const { container } = render(
-        <TransactionTable
-          transactions={mockTransactions}
-          selectedRecords={new Set()}
-          onSelectionChange={mockSelectionChange}
-          selectAll={false}
-          onSelectAllChange={vi.fn()}
-        />
+        <CDAProvider>
+          <TransactionTable
+            transactions={mockTransactions}
+            selectedRecords={new Set()}
+            onSelectionChange={mockSelectionChange}
+            selectAll={false}
+            onSelectAllChange={vi.fn()}
+          />
+        </CDAProvider>
       );
 
       // Should have Select All checkbox in header
@@ -162,7 +173,9 @@ describe('Bulk Selection Features', () => {
 
     it('should not render checkbox column when onSelectionChange is not provided', () => {
       const { container } = render(
-        <TransactionTable transactions={mockTransactions} />
+        <CDAProvider>
+          <TransactionTable transactions={mockTransactions} />
+        </CDAProvider>
       );
 
       // Should NOT have any checkboxes
@@ -173,13 +186,15 @@ describe('Bulk Selection Features', () => {
     it('should call onSelectionChange when individual checkbox is clicked', () => {
       const mockSelectionChange = vi.fn();
       const { container } = render(
-        <TransactionTable
-          transactions={mockTransactions}
-          selectedRecords={new Set()}
-          onSelectionChange={mockSelectionChange}
-          selectAll={false}
-          onSelectAllChange={vi.fn()}
-        />
+        <CDAProvider>
+          <TransactionTable
+            transactions={mockTransactions}
+            selectedRecords={new Set()}
+            onSelectionChange={mockSelectionChange}
+            selectAll={false}
+            onSelectAllChange={vi.fn()}
+          />
+        </CDAProvider>
       );
 
       const checkboxes = container.querySelectorAll('input[type="checkbox"]');
@@ -194,13 +209,15 @@ describe('Bulk Selection Features', () => {
       const mockSelectAllChange = vi.fn();
       const mockSelectionChange = vi.fn();
       const { container } = render(
-        <TransactionTable
-          transactions={mockTransactions}
-          selectedRecords={new Set()}
-          onSelectionChange={mockSelectionChange}
-          selectAll={false}
-          onSelectAllChange={mockSelectAllChange}
-        />
+        <CDAProvider>
+          <TransactionTable
+            transactions={mockTransactions}
+            selectedRecords={new Set()}
+            onSelectionChange={mockSelectionChange}
+            selectAll={false}
+            onSelectAllChange={mockSelectAllChange}
+          />
+        </CDAProvider>
       );
 
       const checkboxes = container.querySelectorAll('input[type="checkbox"]');
@@ -215,19 +232,21 @@ describe('Bulk Selection Features', () => {
     it('should select all transactions when Select All is checked', () => {
       const mockSelectionChange = vi.fn();
       const { container } = render(
-        <TransactionTable
-          transactions={mockTransactions}
-          selectedRecords={new Set()}
-          onSelectionChange={mockSelectionChange}
-          selectAll={false}
-          onSelectAllChange={vi.fn()}
-        />
+        <CDAProvider>
+          <TransactionTable
+            transactions={mockTransactions}
+            selectedRecords={new Set()}
+            onSelectionChange={mockSelectionChange}
+            selectAll={false}
+            onSelectAllChange={vi.fn()}
+          />
+        </CDAProvider>
       );
 
       const checkboxes = container.querySelectorAll('input[type="checkbox"]');
       if (checkboxes.length > 0) {
         fireEvent.click(checkboxes[0]);
-        
+
         // Should call onSelectionChange with all transaction indices
         const lastCall = mockSelectionChange.mock.calls[mockSelectionChange.mock.calls.length - 1];
         const selectedSet = lastCall[0];
@@ -238,13 +257,15 @@ describe('Bulk Selection Features', () => {
     it('should deselect all transactions when Select All is unchecked', () => {
       const mockSelectionChange = vi.fn();
       const { container } = render(
-        <TransactionTable
-          transactions={mockTransactions}
-          selectedRecords={new Set([0, 1, 2])}
-          onSelectionChange={mockSelectionChange}
-          selectAll={true}
-          onSelectAllChange={vi.fn()}
-        />
+        <CDAProvider>
+          <TransactionTable
+            transactions={mockTransactions}
+            selectedRecords={new Set([0, 1, 2])}
+            onSelectionChange={mockSelectionChange}
+            selectAll={true}
+            onSelectAllChange={vi.fn()}
+          />
+        </CDAProvider>
       );
 
       const checkboxes = container.querySelectorAll('input[type="checkbox"]');
@@ -301,7 +322,7 @@ describe('Bulk Selection Features', () => {
     });
 
     it('should display correct percentage', () => {
-      const { getByText } = render(
+      const { getAllByText } = render(
         <BulkActionsToolbar
           selectedRecords={[mockTransactions[0]]}
           allRecords={mockTransactions}
@@ -310,8 +331,8 @@ describe('Bulk Selection Features', () => {
         />
       );
 
-      // 1 out of 3 = 33%
-      expect(getByText(/33%/)).toBeDefined();
+      // 1 out of 3 = 33% — shown in both the header badge and the footer summary
+      expect(getAllByText(/33%/).length).toBeGreaterThan(0);
     });
 
     it('should render Export CSV button', () => {
@@ -443,7 +464,7 @@ describe('Bulk Selection Features', () => {
       const selectedRecords: Set<number> = new Set([0]);
       
       const { container } = render(
-        <>
+        <CDAProvider>
           <TransactionTable
             transactions={mockTransactions}
             selectedRecords={selectedRecords}
@@ -457,7 +478,7 @@ describe('Bulk Selection Features', () => {
             title="Test Transactions"
             isVisible={selectedRecords.size > 0}
           />
-        </>
+        </CDAProvider>
       );
 
       // Toolbar should be visible
@@ -469,7 +490,7 @@ describe('Bulk Selection Features', () => {
       const selectedRecords: Set<number> = new Set();
       
       const { container } = render(
-        <>
+        <CDAProvider>
           <TransactionTable
             transactions={mockTransactions}
             selectedRecords={selectedRecords}
@@ -483,7 +504,7 @@ describe('Bulk Selection Features', () => {
             title="Test Transactions"
             isVisible={selectedRecords.size > 0}
           />
-        </>
+        </CDAProvider>
       );
 
       // Toolbar should be hidden
