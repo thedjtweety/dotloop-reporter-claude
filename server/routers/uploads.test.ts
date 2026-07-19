@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { uploadsRouter } from './uploads';
-import { createCallerFactory } from '../_core/trpc';
 
 /**
  * Tests for Upload History Router
@@ -27,7 +26,7 @@ describe('Upload History Router', () => {
 
   describe('getHistory', () => {
     it('should return empty array when no uploads exist', async () => {
-      const caller = createCallerFactory(uploadsRouter)(mockContext);
+      const caller = uploadsRouter.createCaller(mockContext);
       const result = await caller.getHistory();
 
       expect(result.success).toBe(true);
@@ -35,7 +34,7 @@ describe('Upload History Router', () => {
     });
 
     it('should return uploads with formatted dates', async () => {
-      const caller = createCallerFactory(uploadsRouter)(mockContext);
+      const caller = uploadsRouter.createCaller(mockContext);
       const result = await caller.getHistory();
 
       if (result.uploads.length > 0) {
@@ -51,7 +50,7 @@ describe('Upload History Router', () => {
 
   describe('compareUploads', () => {
     it('should return error when uploads not found', async () => {
-      const caller = createCallerFactory(uploadsRouter)(mockContext);
+      const caller = uploadsRouter.createCaller(mockContext);
       const result = await caller.compareUploads({
         uploadId1: 99999,
         uploadId2: 99998,
@@ -62,7 +61,7 @@ describe('Upload History Router', () => {
     });
 
     it('should return comparison statistics structure', async () => {
-      const caller = createCallerFactory(uploadsRouter)(mockContext);
+      const caller = uploadsRouter.createCaller(mockContext);
       const result = await caller.compareUploads({
         uploadId1: 1,
         uploadId2: 2,
@@ -80,7 +79,7 @@ describe('Upload History Router', () => {
 
   describe('reuseUpload', () => {
     it('should return error when upload not found', async () => {
-      const caller = createCallerFactory(uploadsRouter)(mockContext);
+      const caller = uploadsRouter.createCaller(mockContext);
       const result = await caller.reuseUpload({
         uploadId: 99999,
       });
@@ -90,7 +89,7 @@ describe('Upload History Router', () => {
     });
 
     it('should return upload metadata when successful', async () => {
-      const caller = createCallerFactory(uploadsRouter)(mockContext);
+      const caller = uploadsRouter.createCaller(mockContext);
       const result = await caller.reuseUpload({
         uploadId: 1,
       });
@@ -106,7 +105,7 @@ describe('Upload History Router', () => {
 
   describe('getUploadTransactions', () => {
     it('should return error when upload not found', async () => {
-      const caller = createCallerFactory(uploadsRouter)(mockContext);
+      const caller = uploadsRouter.createCaller(mockContext);
       const result = await caller.getUploadTransactions({
         uploadId: 99999,
       });
@@ -116,7 +115,7 @@ describe('Upload History Router', () => {
     });
 
     it('should return transactions array', async () => {
-      const caller = createCallerFactory(uploadsRouter)(mockContext);
+      const caller = uploadsRouter.createCaller(mockContext);
       const result = await caller.getUploadTransactions({
         uploadId: 1,
       });
