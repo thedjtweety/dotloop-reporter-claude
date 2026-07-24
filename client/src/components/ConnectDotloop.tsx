@@ -1,10 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import FullScreenModal from '@/components/FullScreenModal';
 import { Link2, CheckCircle2, Shield, Zap, Loader2 } from 'lucide-react';
 import { trpc } from '@/lib/trpc';
-import { useSearchParams } from 'wouter';
 
 interface ConnectDotloopProps {
   variant?: 'button' | 'card';
@@ -16,58 +15,12 @@ export default function ConnectDotloop({ variant = 'button', onConnect, onSucces
   const [showDialog, setShowDialog] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [searchParams] = useSearchParams();
 
   // Get authorization URL
   const getAuthUrlQuery = trpc.dotloopOAuth.getAuthorizationUrl.useQuery(
     { state: undefined },
     { enabled: false }
   );
-
-  // Handle OAuth callback
-  const handleCallbackMutation = trpc.dotloopOAuth.handleCallback.useMutation();
-
-  // Check for OAuth callback on mount
-  useEffect(() => {
-    const code = searchParams.get('code');
-    const state = searchParams.get('state');
-
-    if (code && state) {
-      handleOAuthCallback(code, state);
-    }
-  }, [searchParams]);
-
-  const handleOAuthCallback = async (code: string, state: string) => {
-    try {
-      setIsLoading(true);
-      setError(null);
-
-      const ipAddress = await fetch('https://api.ipify.org?format=json')
-        .then(r => r.json())
-        .then(d => d.ip)
-        .catch(() => '0.0.0.0');
-
-      const result = await handleCallbackMutation.mutateAsync({
-        code,
-        state,
-        ipAddress,
-        userAgent: navigator.userAgent,
-      });
-
-      if (result.success) {
-        setShowDialog(false);
-        onSuccess?.();
-        // Refresh the page to show new data
-        window.location.href = '/';
-      }
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to connect to Dotloop';
-      setError(errorMessage);
-      console.error('[ConnectDotloop] OAuth callback error:', err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
 
   const handleConnect = async () => {
     try {

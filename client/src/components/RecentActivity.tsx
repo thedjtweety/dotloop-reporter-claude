@@ -14,17 +14,15 @@ export default function RecentActivity() {
   const { data: stats } = trpc.auditLogs.getStats.useQuery();
 
   const recentLogs = (auditData?.logs || []) as Array<{
-    id: number;
-    adminId: number;
+    id: string;
+    adminId: string | null;
     adminName: string;
     adminEmail: string | null;
     action: string;
     targetType: string | null;
-    targetId: number | null;
+    targetId: string | null;
     targetName: string | null;
     details: string | null;
-    ipAddress: string | null;
-    userAgent: string | null;
     createdAt: string;
   }>;
 

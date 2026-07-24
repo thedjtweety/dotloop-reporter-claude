@@ -28,8 +28,6 @@ import LoginPage  from "./pages/auth/LoginPage";
 import SignupPage from "./pages/auth/SignupPage";
 
 // Auth / legal
-import OAuthCallback from "./pages/OAuthCallback";
-import DotloopOAuthCallback from "./pages/DotloopOAuthCallback";
 import Privacy from "./pages/Privacy";
 import FAQ from "./pages/FAQ";
 import PrivacyPolicy from "./pages/PrivacyPolicy";
@@ -181,8 +179,6 @@ function Router() {
       <Route path="/signup" component={SignupPage} />
 
       {/* No-sidebar routes */}
-      <Route path="/api/dotloop/callback" component={OAuthCallback} />
-      <Route path="/dotloop/callback" component={DotloopOAuthCallback} />
       <Route path="/privacy" component={Privacy} />
       <Route path="/faq" component={FAQ} />
       <Route path="/privacy-policy" component={PrivacyPolicy} />

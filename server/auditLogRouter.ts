@@ -1,13 +1,53 @@
 import { router, adminProcedure, adminProcedureWithErrorHandling } from './_core/trpc';
 import { z } from 'zod';
-import { getDb } from './db';
-import { auditLogs } from '../drizzle/schema';
-import { desc, eq, and, gte, lte, sql } from 'drizzle-orm';
+import { getSupabaseAdmin } from './lib/supabase';
 
 /**
  * Audit Log Router
- * Provides endpoints for logging and retrieving admin actions
+ * Provides endpoints for logging and retrieving admin actions.
+ *
+ * Backed by the live Postgres `audit_log` table (tenant_id, user_id, action,
+ * resource_type, resource_id, details jsonb, created_at). Fields this router
+ * historically tracked but that table has no dedicated column for
+ * (adminName, adminEmail, targetName) are folded into `details` jsonb on
+ * write and unpacked again on read, so the tRPC contract below is unchanged.
  */
+
+const ACTIONS = [
+  'user_created',
+  'user_deleted',
+  'user_role_changed',
+  'upload_deleted',
+  'upload_viewed',
+  'settings_changed',
+  'data_exported',
+] as const;
+
+interface AuditLogRow {
+  id: string;
+  tenant_id: string;
+  user_id: string | null;
+  action: string;
+  resource_type: string | null;
+  resource_id: string | null;
+  details: { adminName?: string; adminEmail?: string; targetName?: string; raw?: string } | null;
+  created_at: string;
+}
+
+function toLogEntry(row: AuditLogRow) {
+  return {
+    id: row.id,
+    createdAt: row.created_at,
+    action: row.action,
+    adminId: row.user_id,
+    adminName: row.details?.adminName ?? 'Unknown Admin',
+    adminEmail: row.details?.adminEmail ?? null,
+    targetType: row.resource_type,
+    targetId: row.resource_id,
+    targetName: row.details?.targetName ?? null,
+    details: row.details?.raw ?? null,
+  };
+}
 
 export const auditLogRouter = router({
   /**
@@ -16,15 +56,7 @@ export const auditLogRouter = router({
    */
   create: adminProcedureWithErrorHandling
     .input(z.object({
-      action: z.enum([
-        'user_created',
-        'user_deleted',
-        'user_role_changed',
-        'upload_deleted',
-        'upload_viewed',
-        'settings_changed',
-        'data_exported'
-      ]),
+      action: z.enum(ACTIONS),
       targetType: z.enum(['user', 'upload', 'system']).optional(),
       targetId: z.number().optional(),
       targetName: z.string().optional(),
@@ -34,26 +66,25 @@ export const auditLogRouter = router({
     }))
     .mutation(async ({ ctx, input }: { ctx: any; input: any }) => {
       const { user } = ctx;
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
-      
-      const { getTenantIdFromUser } = await import('./lib/tenant-context');
-      const tenantId = await getTenantIdFromUser(user.id);
-      
-      await db.insert(auditLogs).values({
-        tenantId,
-        adminId: user.id,
-        adminName: user.name || 'Unknown Admin',
-        adminEmail: user.email || undefined,
+      const supabase = getSupabaseAdmin();
+
+      const { error } = await supabase.from('audit_log').insert({
+        tenant_id: user.tenantId,
+        user_id: user.id,
         action: input.action,
-        targetType: input.targetType,
-        targetId: input.targetId,
-        targetName: input.targetName,
-        details: input.details,
-        ipAddress: input.ipAddress,
-        userAgent: input.userAgent,
+        resource_type: input.targetType ?? null,
+        resource_id: input.targetId != null ? String(input.targetId) : null,
+        details: {
+          adminName: user.name || 'Unknown Admin',
+          adminEmail: user.email ?? null,
+          targetName: input.targetName ?? null,
+          raw: input.details ?? null,
+        },
+        ip_address: input.ipAddress ?? null,
+        user_agent: input.userAgent ?? null,
       });
-      
+      if (error) throw new Error(`Failed to create audit log: ${error.message}`);
+
       return { success: true };
     }),
 
@@ -64,64 +95,34 @@ export const auditLogRouter = router({
     .input(z.object({
       limit: z.number().min(1).max(100).default(50),
       offset: z.number().min(0).default(0),
-      action: z.enum([
-        'user_created',
-        'user_deleted',
-        'user_role_changed',
-        'upload_deleted',
-        'upload_viewed',
-        'settings_changed',
-        'data_exported'
-      ]).optional(),
-      adminId: z.number().optional(),
+      action: z.enum(ACTIONS).optional(),
+      adminId: z.string().optional(),
       targetType: z.enum(['user', 'upload', 'system']).optional(),
       startDate: z.string().optional(), // ISO date string
       endDate: z.string().optional(), // ISO date string
     }))
-    .query(async ({ input }: { input: any }) => {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
-      
-      const conditions = [];
-      
-      if (input.action) {
-        conditions.push(eq(auditLogs.action, input.action));
-      }
-      
-      if (input.adminId) {
-        conditions.push(eq(auditLogs.adminId, input.adminId));
-      }
-      
-      if (input.targetType) {
-        conditions.push(eq(auditLogs.targetType, input.targetType));
-      }
-      
-      if (input.startDate) {
-        conditions.push(gte(auditLogs.createdAt, new Date(input.startDate).toISOString()));
-      }
-      
-      if (input.endDate) {
-        conditions.push(lte(auditLogs.createdAt, new Date(input.endDate).toISOString()));
-      }
-      
-      const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
-      
-      const logs = await db
-        .select()
-        .from(auditLogs)
-        .where(whereClause)
-        .orderBy(desc(auditLogs.createdAt))
-        .limit(input.limit)
-        .offset(input.offset);
-      
-      // Get total count for pagination
-      const countResult = await db
-        .select({ count: sql<number>`count(*)` })
-        .from(auditLogs)
-        .where(whereClause);
-      
-      const total = Number(countResult[0]?.count || 0);
-      
+    .query(async ({ ctx, input }: { ctx: any; input: any }) => {
+      const supabase = getSupabaseAdmin();
+
+      let query = supabase
+        .from('audit_log')
+        .select('*', { count: 'exact' })
+        .eq('tenant_id', ctx.user.tenantId)
+        .order('created_at', { ascending: false })
+        .range(input.offset, input.offset + input.limit - 1);
+
+      if (input.action) query = query.eq('action', input.action);
+      if (input.adminId) query = query.eq('user_id', input.adminId);
+      if (input.targetType) query = query.eq('resource_type', input.targetType);
+      if (input.startDate) query = query.gte('created_at', new Date(input.startDate).toISOString());
+      if (input.endDate) query = query.lte('created_at', new Date(input.endDate).toISOString());
+
+      const { data, error, count } = await query;
+      if (error) throw new Error(`Failed to list audit logs: ${error.message}`);
+
+      const logs = (data ?? []).map(toLogEntry);
+      const total = count ?? logs.length;
+
       return {
         logs,
         total,
@@ -133,62 +134,53 @@ export const auditLogRouter = router({
    * Get audit log statistics
    */
   getStats: adminProcedureWithErrorHandling
-    .query(async () => {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
-      
-      // Total logs
-      const totalResult = await db
-        .select({ count: sql<number>`count(*)` })
-        .from(auditLogs);
-      const total = Number(totalResult[0]?.count || 0);
-      
-      // Logs by action type
-      const byActionResult = await db
-        .select({
-          action: auditLogs.action,
-          count: sql<number>`count(*)`,
-        })
-        .from(auditLogs)
-        .groupBy(auditLogs.action);
-      
-      const byAction = byActionResult.map((row: any) => ({
-        action: row.action,
-        count: Number(row.count),
-      }));
-      
-      // Recent activity (last 24 hours)
+    .query(async ({ ctx }: { ctx: any }) => {
+      const supabase = getSupabaseAdmin();
+
+      const { count: total, error: totalError } = await supabase
+        .from('audit_log')
+        .select('*', { count: 'exact', head: true })
+        .eq('tenant_id', ctx.user.tenantId);
+      if (totalError) throw new Error(`Failed to load audit log stats: ${totalError.message}`);
+
       const yesterday = new Date();
       yesterday.setDate(yesterday.getDate() - 1);
-      
-      const recentResult = await db
-        .select({ count: sql<number>`count(*)` })
-        .from(auditLogs)
-        .where(gte(auditLogs.createdAt, yesterday.toISOString()));
-      const recentActivity = Number(recentResult[0]?.count || 0);
-      
-      // Most active admins
-      const activeAdminsResult = await db
-        .select({
-          adminId: auditLogs.adminId,
-          adminName: auditLogs.adminName,
-          count: sql<number>`count(*)`,
-        })
-        .from(auditLogs)
-        .groupBy(auditLogs.adminId, auditLogs.adminName)
-        .orderBy(desc(sql`count(*)`))
-        .limit(5);
-      
-      const activeAdmins = activeAdminsResult.map((row: any) => ({
-        adminId: row.adminId,
-        adminName: row.adminName,
-        count: Number(row.count),
-      }));
-      
+      const { count: recentActivity, error: recentError } = await supabase
+        .from('audit_log')
+        .select('*', { count: 'exact', head: true })
+        .eq('tenant_id', ctx.user.tenantId)
+        .gte('created_at', yesterday.toISOString());
+      if (recentError) throw new Error(`Failed to load audit log stats: ${recentError.message}`);
+
+      // Aggregation (by action, by admin) done in JS — an admin-only audit
+      // trail is small enough that this beats hand-rolling PostgREST group-bys.
+      const { data: allRows, error: rowsError } = await supabase
+        .from('audit_log')
+        .select('action, user_id, details')
+        .eq('tenant_id', ctx.user.tenantId);
+      if (rowsError) throw new Error(`Failed to load audit log stats: ${rowsError.message}`);
+
+      const byActionMap = new Map<string, number>();
+      const byAdminMap = new Map<string, { adminName: string; count: number }>();
+      for (const row of allRows ?? []) {
+        byActionMap.set(row.action, (byActionMap.get(row.action) ?? 0) + 1);
+        if (row.user_id) {
+          const existing = byAdminMap.get(row.user_id);
+          const adminName = (row.details as any)?.adminName ?? 'Unknown Admin';
+          byAdminMap.set(row.user_id, { adminName, count: (existing?.count ?? 0) + 1 });
+        }
+      }
+
+      const byAction = Array.from(byActionMap.entries()).map(([action, count]) => ({ action, count }));
+      const activeAdmins = Array.from(byAdminMap.entries())
+        .map(([adminId, { adminName, count }]) => ({ adminId, adminName, count }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 5);
+
       return {
-        total,
+        total: total ?? 0,
         byAction,
-        recentActivity,
+        recentActivity: recentActivity ?? 0,
         activeAdmins,
       };
     }),
@@ -201,21 +193,18 @@ export const auditLogRouter = router({
       targetType: z.enum(['user', 'upload', 'system']),
       targetId: z.number(),
     }))
-    .query(async ({ input }: { input: any }) => {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
-      
-      const logs = await db
-        .select()
-        .from(auditLogs)
-        .where(
-          and(
-            eq(auditLogs.targetType, input.targetType),
-            eq(auditLogs.targetId, input.targetId)
-          )
-        )
-        .orderBy(desc(auditLogs.createdAt));
-      
-      return logs;
+    .query(async ({ ctx, input }: { ctx: any; input: any }) => {
+      const supabase = getSupabaseAdmin();
+
+      const { data, error } = await supabase
+        .from('audit_log')
+        .select('*')
+        .eq('tenant_id', ctx.user.tenantId)
+        .eq('resource_type', input.targetType)
+        .eq('resource_id', String(input.targetId))
+        .order('created_at', { ascending: false });
+      if (error) throw new Error(`Failed to load audit logs: ${error.message}`);
+
+      return (data ?? []).map(toLogEntry);
     }),
 });
