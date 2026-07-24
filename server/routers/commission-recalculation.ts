@@ -57,6 +57,7 @@ export const commissionRecalculationRouter = router({
           .from('commission_plans')
           .select('*')
           .eq('id', assignment.plan_id)
+          .eq('tenant_id', tenantId)
           .maybeSingle();
         if (planError) throw new Error(planError.message);
 

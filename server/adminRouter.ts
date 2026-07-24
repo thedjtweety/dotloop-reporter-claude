@@ -168,11 +168,19 @@ export const adminRouter = router({
         .from('users')
         .select('name, role')
         .eq('id', input.userId)
+        .eq('tenant_id', ctx.user.tenantId)
         .maybeSingle();
-      const userName = userToUpdate?.name || 'Unknown User';
-      const oldRole = userToUpdate?.role || 'viewer';
+      if (!userToUpdate) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
+      }
+      const userName = userToUpdate.name || 'Unknown User';
+      const oldRole = userToUpdate.role || 'viewer';
 
-      const { error } = await supabase.from('users').update({ role: input.role }).eq('id', input.userId);
+      const { error } = await supabase
+        .from('users')
+        .update({ role: input.role })
+        .eq('id', input.userId)
+        .eq('tenant_id', ctx.user.tenantId);
       if (error) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: error.message });
 
       await supabase.from('audit_log').insert({
@@ -215,13 +223,21 @@ export const adminRouter = router({
         .from('users')
         .select('name')
         .eq('id', input.userId)
+        .eq('tenant_id', ctx.user.tenantId)
         .maybeSingle();
-      const userName = userToDelete?.name || 'Unknown User';
+      if (!userToDelete) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
+      }
+      const userName = userToDelete.name || 'Unknown User';
 
       // Delete user's uploads first (loops cascade via upload_id FK)
-      await supabase.from('uploads').delete().eq('user_id', input.userId);
+      await supabase.from('uploads').delete().eq('user_id', input.userId).eq('tenant_id', ctx.user.tenantId);
 
-      const { error } = await supabase.from('users').delete().eq('id', input.userId);
+      const { error } = await supabase
+        .from('users')
+        .delete()
+        .eq('id', input.userId)
+        .eq('tenant_id', ctx.user.tenantId);
       if (error) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: error.message });
 
       await supabase.from('audit_log').insert({

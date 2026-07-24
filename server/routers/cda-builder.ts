@@ -209,7 +209,7 @@ export const cdaBuilderRouter = router({
           .maybeSingle();
         if (!doc) throw new TRPCError({ code: 'NOT_FOUND', message: 'Document not found' });
 
-        const { error } = await supabase.from('cda_documents').delete().eq('id', input.id);
+        const { error } = await supabase.from('cda_documents').delete().eq('id', input.id).eq('tenant_id', ctx.user.tenantId);
         if (error) throw error;
 
         return { success: true };

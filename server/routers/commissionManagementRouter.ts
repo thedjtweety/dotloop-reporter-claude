@@ -132,6 +132,16 @@ export const commissionManagementRouter = router({
         const supabase = getSupabaseAdmin();
         const now = new Date().toISOString();
 
+        const { data: plan } = await supabase
+          .from('commission_plans')
+          .select('id')
+          .eq('id', input.planId)
+          .eq('tenant_id', ctx.user.tenantId)
+          .maybeSingle();
+        if (!plan) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Commission plan not found' });
+        }
+
         const { data: existing } = await supabase
           .from('agent_assignments')
           .select('id')
@@ -148,7 +158,8 @@ export const commissionManagementRouter = router({
               sell_side_percentage: input.sellSidePercentage,
               updated_at: now,
             })
-            .eq('id', existing.id);
+            .eq('id', existing.id)
+            .eq('tenant_id', ctx.user.tenantId);
           if (error) throw new Error(error.message);
         } else {
           const { error } = await supabase.from('agent_assignments').insert({

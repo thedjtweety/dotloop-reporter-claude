@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { publicProcedure, router } from '../_core/trpc';
+import { protectedProcedure, router } from '../_core/trpc';
 import { getSupabaseAdmin } from '../lib/supabase';
 
 /**
@@ -17,13 +17,9 @@ export const uploadsRouter = router({
    * Get all uploads for the current tenant
    * Returns upload metadata and transaction counts
    */
-  getHistory: publicProcedure
+  getHistory: protectedProcedure
     .query(async ({ ctx }) => {
       try {
-        if (!ctx.user || !ctx.user.tenantId) {
-          return { success: true, uploads: [] };
-        }
-
         const supabase = getSupabaseAdmin();
         const { data: uploadList, error } = await supabase
           .from('uploads')
@@ -62,15 +58,16 @@ export const uploadsRouter = router({
   /**
    * Get detailed transaction data for a specific upload
    */
-  getUploadTransactions: publicProcedure
+  getUploadTransactions: protectedProcedure
     .input(z.object({ uploadId: z.string() }))
-    .query(async ({ input }) => {
+    .query(async ({ ctx, input }) => {
       try {
         const supabase = getSupabaseAdmin();
         const { data: upload, error: uploadError } = await supabase
           .from('uploads')
           .select('*')
           .eq('id', input.uploadId)
+          .eq('tenant_id', ctx.user.tenantId)
           .maybeSingle();
 
         if (uploadError || !upload) {
@@ -105,20 +102,20 @@ export const uploadsRouter = router({
   /**
    * Compare two uploads and return differences
    */
-  compareUploads: publicProcedure
+  compareUploads: protectedProcedure
     .input(
       z.object({
         uploadId1: z.string().describe('First upload ID (older)'),
         uploadId2: z.string().describe('Second upload ID (newer)'),
       })
     )
-    .query(async ({ input }) => {
+    .query(async ({ ctx, input }) => {
       try {
         const supabase = getSupabaseAdmin();
 
         const [{ data: upload1 }, { data: upload2 }] = await Promise.all([
-          supabase.from('uploads').select('*').eq('id', input.uploadId1).maybeSingle(),
-          supabase.from('uploads').select('*').eq('id', input.uploadId2).maybeSingle(),
+          supabase.from('uploads').select('*').eq('id', input.uploadId1).eq('tenant_id', ctx.user.tenantId).maybeSingle(),
+          supabase.from('uploads').select('*').eq('id', input.uploadId2).eq('tenant_id', ctx.user.tenantId).maybeSingle(),
         ]);
 
         if (!upload1 || !upload2) {
@@ -210,15 +207,16 @@ export const uploadsRouter = router({
    * Re-use data from a previous upload
    * Loads all transactions from a previous upload into the current session
    */
-  reuseUpload: publicProcedure
+  reuseUpload: protectedProcedure
     .input(z.object({ uploadId: z.string() }))
-    .query(async ({ input }) => {
+    .query(async ({ ctx, input }) => {
       try {
         const supabase = getSupabaseAdmin();
         const { data: upload, error: uploadError } = await supabase
           .from('uploads')
           .select('*')
           .eq('id', input.uploadId)
+          .eq('tenant_id', ctx.user.tenantId)
           .maybeSingle();
 
         if (uploadError || !upload) {
