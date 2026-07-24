@@ -295,7 +295,7 @@ function BrandingForm({ settings, update, showToast, onClose }: FormProps) {
 
   return (
     <div className="space-y-4">
-      <FR label="Tagline"><input value={brok.name} onChange={e => setBrok(p => ({ ...p, name: e.target.value }))} placeholder="Your brokerage tagline" className={iCls} /></FR>
+      <FR label="Tagline"><input value={local.tagline} onChange={e => setLocal(p => ({ ...p, tagline: e.target.value }))} placeholder="Your brokerage tagline" className={iCls} /></FR>
       <div className="grid grid-cols-2 gap-3">
         <ColorSwatch label="Primary Color" value={local.primaryColor} onChange={v => setLocal(p => ({ ...p, primaryColor: v }))} />
         <ColorSwatch label="Secondary Color" value={local.secondaryColor} onChange={v => setLocal(p => ({ ...p, secondaryColor: v }))} />
