@@ -15,6 +15,7 @@ import { encryptToken } from '../lib/token-encryption';
 import { revokeToken } from '../lib/dotloop-token-service';
 import { DotloopAPIClient } from '../lib/dotloop-client';
 import { DOTLOOP_AUTH_URL, DOTLOOP_TOKEN_URL } from '../config/dotloopOAuth';
+import { isSecureRequest } from '../_core/cookies';
 
 const router = Router();
 
@@ -54,7 +55,7 @@ router.get('/connect', requireAuth, async (req: Request, res: Response) => {
 
     const cookieOpts = {
       httpOnly: true,
-      secure: false,           // false for localhost — Dotloop redirects back over HTTP in dev
+      secure: isSecureRequest(req),
       sameSite: 'lax' as const,
       maxAge: 10 * 60 * 1000, // 10 minutes
     };
