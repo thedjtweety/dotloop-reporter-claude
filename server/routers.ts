@@ -8,46 +8,15 @@ import { uploads } from '../drizzle/schema';
 import { validateTransactionBatch } from './transactionValidator';
 import { TRPCError } from '@trpc/server';
 import { adminRouter } from './adminRouter';
-import { performanceRouter } from './performanceRouter';
 import { auditLogRouter } from './auditLogRouter';
 import { dotloopOAuthRouter } from './dotloopOAuthRouter';
-import { dotloopApiRouter } from './routers/dotloop-api';
-// import { dotloopConnectionsRouter } from './routers/dotloop-connections'; // Removed: consolidated into dotloopOAuthRouter
-import { tenantSettingsRouter } from './tenantSettingsRouter';
-import { commissionRouter } from './commissionRouter';
 import { commissionRecalculationRouter } from './routers/commission-recalculation';
-import { cdaRouter } from './routers/cda';
-import { cdaSimpleRouter } from './routers/cda-simple';
-import { cdaFixedRouter } from './routers/cda-fixed';
-import { cdaHistoryRouter } from './routers/cda-history';
-// import { tierHistoryRouter } from './tierHistoryRouter'; // Removed: tierHistory table was dropped in migration
-// Note: tierHistoryRouter.ts file contains imports of the removed tierHistory table
-import { seedRouter } from './seedRouter';
 import { brandingRouter } from './routers/branding';
 import { cdaBuilderRouter } from './routers/cda-builder';
 import { healthRouter } from './healthRouter';
 import { uploadsRouter } from './routers/uploads';
-import { uploadRouter } from './routers/uploadRouter';
-import { dashboardRouter } from './routers/dashboardRouter';
 import { commissionManagementRouter } from './routers/commissionManagementRouter';
 import { reportingRouter } from './routers/reportingRouter';
-import { teamManagementRouter } from './routers/teamManagementRouter';
-import { dotloopApiIntegrationRouter } from './routers/dotloopApiIntegrationRouter';
-import { performanceOptimizationRouter } from './routers/performanceOptimizationRouter';
-import { securityHardeningRouter } from './routers/securityHardeningRouter';
-import { analyticsProceduresRouter } from './routers/analyticsProcedures';
-import { teamManagementProceduresRouter } from './routers/teamManagementProcedures';
-import { goalsForecastingProceduresRouter } from './routers/goalsForecastingProcedures';
-import { adminWebhooksProceduresRouter } from './routers/adminWebhooksProcedures';
-import { dataQualityAlertsProceduresRouter } from './routers/dataQualityAlertsProcedures';
-import { dotloopDataSyncProceduresRouter } from './routers/dotloopDataSyncProcedures';
-import { connectionStatusRouter } from './routers/connectionStatusProcedures';
-import { syncHistoryRouter } from './routers/syncHistoryProcedures';
-import { dataValidationRouter } from './routers/dataValidationProcedures';
-import { settingsRouter } from './routers/settingsRouter';
-import { commissionProceduresRouter } from './routers/commissionProcedures';
-import { reportingProceduresRouter } from './routers/reportingProcedures';
-import { recruitingRouter } from './routers/recruiting';
 import {
   createUpload,
   getUserUploads,
@@ -262,42 +231,15 @@ export const appRouter = router({
 
   admin: adminRouter,
   auditLogs: auditLogRouter,
-  upload: uploadRouter,
-  dashboard: dashboardRouter,
   commission: commissionManagementRouter,
   reporting: reportingRouter,
-  team: teamManagementRouter,
-  dotloopIntegration: dotloopApiIntegrationRouter,
-  performance: performanceOptimizationRouter,
-  security: securityHardeningRouter,
-  settings: settingsRouter,
   dotloopOAuth: dotloopOAuthRouter,
-  dotloopApi: dotloopApiRouter,
   dotloopConnections: dotloopOAuthRouter, // Alias for backward compatibility
-  tenantSettings: tenantSettingsRouter,
   commissionRecalculation: commissionRecalculationRouter,
-  // tierHistory: tierHistoryRouter, // Removed: tierHistory table was dropped in migration
-  recruiting: recruitingRouter,
-  cda: cdaRouter,
-  cdaSimple: cdaSimpleRouter,
-  cdaFixed: cdaFixedRouter,
-  cdaHistory: cdaHistoryRouter,
   uploadHistory: uploadsRouter,
-  seed: seedRouter,
   health: healthRouter,
   branding: brandingRouter,
   cdaBuilder: cdaBuilderRouter,
-  commissionProcedures: commissionProceduresRouter,
-  reportingProcedures: reportingProceduresRouter,
-  analyticsProcedures: analyticsProceduresRouter,
-  teamManagementProcedures: teamManagementProceduresRouter,
-  goalsForecastingProcedures: goalsForecastingProceduresRouter,
-  adminWebhooksProcedures: adminWebhooksProceduresRouter,
-  dataQualityAlertsProcedures: dataQualityAlertsProceduresRouter,
-  dotloopDataSync: dotloopDataSyncProceduresRouter,
-  connectionStatus: connectionStatusRouter,
-  syncHistory: syncHistoryRouter,
-  dataValidation: dataValidationRouter,
 });
 
 export type AppRouter = typeof appRouter;

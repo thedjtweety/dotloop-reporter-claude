@@ -4,7 +4,6 @@ import express from "express";
 import cookieParser from "cookie-parser";
 import { createServer } from "http";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
-import { dotloopOAuthCallbackRouter } from "../routes/dotloop-oauth-callback";
 import dotloopAuthRoutes from "../routes/dotloop-auth";
 import dotloopSyncRoutes from "../routes/dotloop-sync";
 import dotloopWebhookRoutes from "../routes/dotloop-webhook";
@@ -12,12 +11,12 @@ import authRoutes from "../routes/auth";
 import loopsRoutes from "../routes/loops";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
-import cdaRoutes from "../routes/cda";
 import { serveStatic, setupVite } from "./vite";
 import { securityHeaders, csrfProtection, requestLoggingMiddleware, bruteForceProtection } from "../middleware/security-headers";
 import { uploadLimiter, apiLimiter, authLimiter } from "../middleware/rate-limiter";
 import { corsMiddleware } from "../middleware/security-headers";
 import { healthCheck, livenessProbe, readinessProbe } from "../health";
+import { startSupabaseHeartbeat } from '../lib/supabaseHeartbeat';
 
 
 async function startServer() {
@@ -49,9 +48,6 @@ async function startServer() {
   app.get("/health/live", livenessProbe);
   app.get("/health/ready", readinessProbe);
   
-  // Dotloop OAuth callback (legacy route kept for backwards compat)
-  app.use('/api/dotloop-oauth', dotloopOAuthCallbackRouter);
-
   // Phase 2B: Auth routes
   app.use('/api/auth', authRoutes);
   app.use('/api/loops', loopsRoutes);
@@ -62,9 +58,6 @@ async function startServer() {
   // Webhook needs raw body for signature verification — mount before json middleware override
   app.use('/api/dotloop/webhook', dotloopWebhookRoutes);
 
-  // CDA routes
-  app.use("/api/cda", cdaRoutes);
-  
   // CSRF verification for non-GET requests
   // Disabled for public tool - CSRF protection is not needed for unauthenticated endpoints
   // app.use("/api/trpc", csrfProtection.verifyMiddleware());
@@ -87,6 +80,7 @@ async function startServer() {
   server.listen(port, () => {
     console.log(`Server running on http://localhost:${port}/`);
     console.log(`Security middleware: Enabled (CSRF, rate limiting, headers, brute force protection)`);
+    startSupabaseHeartbeat();
   });
 
   server.on("error", (err: NodeJS.ErrnoException) => {
