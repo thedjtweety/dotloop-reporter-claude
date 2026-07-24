@@ -1,190 +1,152 @@
+import 'dotenv/config';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { getDb } from './db';
-import { uploads, transactions, commissionPlans, agentAssignments } from '../drizzle/schema';
-import { eq } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { appRouter } from './routers';
+import { getSupabaseAdmin } from './lib/supabase';
+import type { TrpcContext } from './_core/context';
 
 describe('E2E: Complete User Workflows', () => {
-  let db: any;
-  const testTenantId = 1;
-  const testUserId = '1';
+  const supabase = getSupabaseAdmin();
+  const tenant1Id = randomUUID();
+  const tenant2Id = randomUUID();
+  let user1: NonNullable<TrpcContext['user']>;
+  let user2: NonNullable<TrpcContext['user']>;
+
+  function callerFor(user: NonNullable<TrpcContext['user']>) {
+    return appRouter.createCaller({ user, req: {} as any, res: {} as any });
+  }
 
   beforeAll(async () => {
-    db = await getDb();
+    const now = new Date().toISOString();
+    await supabase.from('tenants').insert([
+      { id: tenant1Id, name: 'E2E Test Tenant 1', plan: 'trial', created_at: now, updated_at: now },
+      { id: tenant2Id, name: 'E2E Test Tenant 2', plan: 'trial', created_at: now, updated_at: now },
+    ]);
+
+    const { data: auth1 } = await supabase.auth.admin.createUser({ email: `e2e1-${tenant1Id}@test.local`, email_confirm: true });
+    const { data: auth2 } = await supabase.auth.admin.createUser({ email: `e2e2-${tenant2Id}@test.local`, email_confirm: true });
+    if (!auth1.user || !auth2.user) throw new Error('Failed to create test auth users');
+
+    user1 = { id: auth1.user.id, tenantId: tenant1Id, email: auth1.user.email!, role: 'admin', name: 'E2E User 1' };
+    user2 = { id: auth2.user.id, tenantId: tenant2Id, email: auth2.user.email!, role: 'admin', name: 'E2E User 2' };
+
+    await supabase.from('users').insert([
+      { id: user1.id, tenant_id: tenant1Id, email: user1.email, role: 'admin', created_at: now, updated_at: now },
+      { id: user2.id, tenant_id: tenant2Id, email: user2.email, role: 'admin', created_at: now, updated_at: now },
+    ]);
   });
 
-  it('E2E: CSV Upload → Dashboard Display → Commission Calculation', async () => {
-    // Step 1: Create upload record
-    const uploadResult = await db.insert(uploads).values({
-      id: 99999,
-      tenantId: testTenantId,
-      userId: testUserId,
-      fileName: 'test-e2e.csv',
-      recordCount: 10,
-      fileSize: 5000,
-      status: 'success',
-      createdAt: new Date(),
-      updatedAt: new Date()
-    });
+  afterAll(async () => {
+    for (const tenantId of [tenant1Id, tenant2Id]) {
+      await supabase.from('loops').delete().eq('tenant_id', tenantId);
+      await supabase.from('uploads').delete().eq('tenant_id', tenantId);
+      await supabase.from('agent_assignments').delete().eq('tenant_id', tenantId);
+      await supabase.from('commission_plans').delete().eq('tenant_id', tenantId);
+      await supabase.from('audit_log').delete().eq('tenant_id', tenantId);
+      await supabase.from('users').delete().eq('tenant_id', tenantId);
+      await supabase.from('tenants').delete().eq('id', tenantId);
+    }
+    await supabase.auth.admin.deleteUser(user1.id);
+    await supabase.auth.admin.deleteUser(user2.id);
+  });
 
-    expect(uploadResult).toBeDefined();
+  it('E2E: CSV Upload → transactions stored → retrievable', async () => {
+    const caller = callerFor(user1);
 
-    // Step 2: Create sample transactions
     const transactionData = Array.from({ length: 10 }, (_, i) => ({
-      tenantId: testTenantId,
-      uploadId: 99999,
-      userId: testUserId,
       loopId: `LOOP-${i}`,
       loopName: `Deal ${i}`,
       loopStatus: i % 2 === 0 ? 'Closed' : 'Active',
       price: 300000 + i * 10000,
       salePrice: 320000 + i * 10000,
-      commissionRate: 0.05,
+      commissionRate: 5,
       commissionTotal: (320000 + i * 10000) * 0.05,
-      createdDate: new Date(),
-      closingDate: new Date(),
+      closingDate: new Date().toISOString().slice(0, 10),
       address: `${i} Main St`,
       city: 'Denver',
       state: 'CO',
-      createdAt: new Date(),
-      updatedAt: new Date()
     }));
 
-    const txResult = await db.insert(transactions).values(transactionData);
-    expect(txResult).toBeDefined();
+    const uploadResult = await caller.uploads.create({ fileName: 'test-e2e.csv', transactions: transactionData });
+    expect(uploadResult.uploadId).toBeTypeOf('string');
+    expect(uploadResult.recordCount).toBe(10);
 
-    // Step 3: Verify transactions were created
-    const createdTx = await db.select()
-      .from(transactions)
-      .where(eq(transactions.uploadId, 99999))
-      .limit(1);
+    const createdTx = await caller.uploads.getTransactions({ uploadId: uploadResult.uploadId });
+    expect(createdTx.length).toBe(10);
+    expect(createdTx.some((t) => t.loopName === 'Deal 0')).toBe(true);
 
-    expect(createdTx.length).toBe(1);
-    expect(createdTx[0].loopName).toBe('Deal 0');
-
-    // Step 4: Verify commission calculation
     const totalCommission = transactionData.reduce((sum, tx) => sum + tx.commissionTotal, 0);
     expect(totalCommission).toBeGreaterThan(0);
 
-    // Step 5: Verify upload record
-    const uploadRecord = await db.select()
-      .from(uploads)
-      .where(eq(uploads.id, 99999))
-      .limit(1);
-
-    expect(uploadRecord[0].recordCount).toBe(10);
-    expect(uploadRecord[0].status).toBe('success');
+    const uploadList = await caller.uploads.list();
+    const uploadRecord = uploadList.find((u: any) => u.id === uploadResult.uploadId);
+    expect(uploadRecord?.record_count).toBe(10);
+    expect(uploadRecord?.status).toBe('success');
   });
 
   it('E2E: Commission Plan → Agent Assignment → Calculation', async () => {
-    // Step 1: Create commission plan
-    const planResult = await db.insert(commissionPlans).values({
-      id: '99998',
-      tenantId: testTenantId,
+    const caller = callerFor(user1);
+
+    const planResult = await caller.commission.createPlan({
       name: 'Test Plan',
-      splitPercentage: 50,
-      capAmount: 0,
-      postCapSplit: 100,
-      description: 'Test commission plan',
-      tiers: JSON.stringify([
-        { min: 0, max: 100000, rate: 0.04 },
-        { min: 100000, max: 500000, rate: 0.05 },
-        { min: 500000, max: null, rate: 0.06 }
-      ]),
-      createdAt: new Date(),
-      updatedAt: new Date()
+      type: 'flat',
+      basePercentage: 50,
     });
+    expect(planResult.success).toBe(true);
 
-    expect(planResult).toBeDefined();
-
-    // Step 2: Assign agent to plan
-    const assignResult = await db.insert(agentAssignments).values({
-      id: '99997',
-      tenantId: testTenantId,
+    const assignResult = await caller.commission.assignAgent({
       agentName: 'Test Agent',
-      planId: '99998',
-      createdAt: new Date(),
-      updatedAt: new Date()
+      planId: planResult.planId as string,
     });
+    expect(assignResult.success).toBe(true);
 
-    expect(assignResult).toBeDefined();
+    const plans = await caller.commission.getPlans();
+    expect(plans.some((p: any) => p.name === 'Test Plan')).toBe(true);
 
-    // Step 3: Verify assignment
-    const assignment = await db.select()
-      .from(agentAssignments)
-      .where(eq(agentAssignments.id, '99997'))
-      .limit(1);
-
-    expect(assignment[0].agentName).toBe('Test Agent');
-    expect(assignment[0].planId).toBe('99998');
+    const calc = await caller.commission.calculateCommission({ price: 400000, planId: planResult.planId as string });
+    expect(calc.totalCommission).toBeGreaterThan(0);
   });
 
   it('E2E: Data Filtering & Drill-Down', async () => {
-    // Verify we can filter transactions by status
-    const closedDeals = await db.select()
-      .from(transactions)
-      .where(eq(transactions.loopStatus, 'Closed'))
+    const { data: closedDeals } = await supabase
+      .from('loops')
+      .select('*')
+      .eq('tenant_id', tenant1Id)
+      .eq('loop_status', 'Closed')
       .limit(100);
+    expect((closedDeals ?? []).length).toBeGreaterThan(0);
 
-    expect(closedDeals.length).toBeGreaterThanOrEqual(0);
-
-    // Verify we can filter by state
-    const coDeals = await db.select()
-      .from(transactions)
-      .where(eq(transactions.state, 'CO'))
+    const { data: coDeals } = await supabase
+      .from('loops')
+      .select('*')
+      .eq('tenant_id', tenant1Id)
+      .eq('state', 'CO')
       .limit(100);
-
-    expect(coDeals.length).toBeGreaterThanOrEqual(0);
+    expect((coDeals ?? []).length).toBeGreaterThan(0);
   });
 
   it('E2E: Multi-Tenant Isolation', async () => {
-    // Create data for tenant 1
-    const tenant1Uploads = await db.select()
-      .from(uploads)
-      .where(eq(uploads.tenantId, 1))
-      .limit(100);
+    // tenant2 has no uploads — should never see tenant1's data via its own caller
+    const tenant2Uploads = await callerFor(user2).uploads.list();
+    expect(tenant2Uploads).toHaveLength(0);
 
-    // Verify tenant 2 cannot see tenant 1 data
-    const tenant2Uploads = await db.select()
-      .from(uploads)
-      .where(eq(uploads.tenantId, 2))
-      .limit(100);
-
-    // Both should be independent
-    expect(Array.isArray(tenant1Uploads)).toBe(true);
-    expect(Array.isArray(tenant2Uploads)).toBe(true);
+    const tenant1Uploads = await callerFor(user1).uploads.list();
+    expect(tenant1Uploads.length).toBeGreaterThan(0);
   });
 
   it('E2E: Audit Logging', async () => {
-    // Verify audit logs are created for actions
-    // This would require audit log router to be tested
-    expect(true).toBe(true);
+    const stats = await callerFor(user1).auditLogs.getStats();
+    expect(stats.total).toBeGreaterThanOrEqual(0);
   });
 
   it('E2E: Performance - Large Dataset', async () => {
     const startTime = Date.now();
-    
-    // Query 1000 transactions
-    const largeQuery = await db.select()
-      .from(transactions)
-      .limit(1000);
 
-    const endTime = Date.now();
-    const duration = endTime - startTime;
+    const { data: largeQuery } = await supabase.from('loops').select('*').limit(1000);
 
-    // Should complete in reasonable time (< 5 seconds)
+    const duration = Date.now() - startTime;
+
     expect(duration).toBeLessThan(5000);
     expect(Array.isArray(largeQuery)).toBe(true);
-  });
-
-  afterAll(async () => {
-    // Cleanup test data
-    try {
-      await db.delete(transactions).where(eq(transactions.uploadId, 99999));
-      await db.delete(uploads).where(eq(uploads.id, 99999));
-      await db.delete(agentAssignments).where(eq(agentAssignments.id, '99997'));
-      await db.delete(commissionPlans).where(eq(commissionPlans.id, '99998'));
-    } catch (e) {
-      console.log('Cleanup error:', e);
-    }
   });
 });

@@ -43,8 +43,8 @@ import RecentActivity from '@/components/RecentActivity';
 export default function AdminDashboard() {
   const [location, setLocation] = useLocation();
   const { user, isAuthenticated } = useAuth();
-  const [deleteUserId, setDeleteUserId] = useState<number | null>(null);
-  const [roleChangeUserId, setRoleChangeUserId] = useState<number | null>(null);
+  const [deleteUserId, setDeleteUserId] = useState<string | null>(null);
+  const [roleChangeUserId, setRoleChangeUserId] = useState<string | null>(null);
   const [newRole, setNewRole] = useState<'admin' | 'broker' | 'agent' | 'viewer'>('viewer');
 
   const { data: stats, isLoading: statsLoading } = trpc.admin.getStats.useQuery();
@@ -231,7 +231,7 @@ export default function AdminDashboard() {
                         </TableCell>
                         <TableCell>{u.uploadCount}</TableCell>
                         <TableCell className="text-foreground text-sm">
-                          {formatDistanceToNow(new Date(u.lastSignedIn), { addSuffix: true })}
+                          {formatDistanceToNow(new Date(u.updatedAt), { addSuffix: true })}
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex items-center justify-end gap-2">

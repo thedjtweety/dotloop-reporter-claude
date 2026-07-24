@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { uploadsRouter } from './uploads';
 
@@ -13,8 +14,8 @@ import { uploadsRouter } from './uploads';
 
 describe('Upload History Router', () => {
   const mockUser = {
-    id: 'test-user-1',
-    tenantId: 'test-tenant-1',
+    id: '00000000-0000-0000-0000-0000000000aa',
+    tenantId: '00000000-0000-0000-0000-0000000000bb',
     role: 'user' as const,
   };
 
@@ -52,8 +53,8 @@ describe('Upload History Router', () => {
     it('should return error when uploads not found', async () => {
       const caller = uploadsRouter.createCaller(mockContext);
       const result = await caller.compareUploads({
-        uploadId1: 99999,
-        uploadId2: 99998,
+        uploadId1: '00000000-0000-0000-0000-000000000001',
+        uploadId2: '00000000-0000-0000-0000-000000000002',
       });
 
       expect(result.success).toBe(false);
@@ -63,8 +64,8 @@ describe('Upload History Router', () => {
     it('should return comparison statistics structure', async () => {
       const caller = uploadsRouter.createCaller(mockContext);
       const result = await caller.compareUploads({
-        uploadId1: 1,
-        uploadId2: 2,
+        uploadId1: '00000000-0000-0000-0000-000000000003',
+        uploadId2: '00000000-0000-0000-0000-000000000004',
       });
 
       if (result.success && result.comparison) {
@@ -81,7 +82,7 @@ describe('Upload History Router', () => {
     it('should return error when upload not found', async () => {
       const caller = uploadsRouter.createCaller(mockContext);
       const result = await caller.reuseUpload({
-        uploadId: 99999,
+        uploadId: '00000000-0000-0000-0000-000000000005',
       });
 
       expect(result.success).toBe(false);
@@ -91,7 +92,7 @@ describe('Upload History Router', () => {
     it('should return upload metadata when successful', async () => {
       const caller = uploadsRouter.createCaller(mockContext);
       const result = await caller.reuseUpload({
-        uploadId: 1,
+        uploadId: '00000000-0000-0000-0000-000000000006',
       });
 
       if (result.success) {
@@ -107,7 +108,7 @@ describe('Upload History Router', () => {
     it('should return error when upload not found', async () => {
       const caller = uploadsRouter.createCaller(mockContext);
       const result = await caller.getUploadTransactions({
-        uploadId: 99999,
+        uploadId: '00000000-0000-0000-0000-000000000005',
       });
 
       expect(result.success).toBe(false);
@@ -117,7 +118,7 @@ describe('Upload History Router', () => {
     it('should return transactions array', async () => {
       const caller = uploadsRouter.createCaller(mockContext);
       const result = await caller.getUploadTransactions({
-        uploadId: 1,
+        uploadId: '00000000-0000-0000-0000-000000000006',
       });
 
       if (result.success) {

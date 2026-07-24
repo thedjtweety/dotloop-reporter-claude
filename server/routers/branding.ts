@@ -1,26 +1,42 @@
 import { z } from 'zod';
-import { protectedProcedure, publicProcedure, router } from '../_core/trpc';
-import { getDb } from '../db';
-import { brokerageBranding } from '../../drizzle/schema';
-import { eq } from 'drizzle-orm';
+import { protectedProcedure, router } from '../_core/trpc';
 import { storagePut } from '../storage';
 import { TRPCError } from '@trpc/server';
-import { getTenantIdFromUser } from '../lib/tenant-utils';
+import { getSupabaseAdmin } from '../lib/supabase';
+
+/**
+ * Brokerage branding settings — stored as jsonb on tenants.settings rather
+ * than a dedicated table (small, single-row-per-tenant config).
+ */
+interface BrandingSettings {
+  brokerageName: string;
+  tagline?: string;
+  address?: string;
+  phone?: string;
+  licenseNumber?: string;
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  logoUrl?: string;
+  logoFileName?: string;
+  updatedAt: string;
+}
 
 export const brandingRouter = router({
   // Get branding for current tenant
   getBranding: protectedProcedure.query(async ({ ctx }) => {
     try {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
-
       if (!ctx.user?.id) throw new TRPCError({ code: 'UNAUTHORIZED' });
-      const tenantId = await getTenantIdFromUser(ctx.user.id);
-      
-      const brandingResults = await db.select().from(brokerageBranding).where(eq(brokerageBranding.tenantId, tenantId)).limit(1);
-      const branding = brandingResults[0] || null;
+      const supabase = getSupabaseAdmin();
 
-      return branding || null;
+      const { data, error } = await supabase
+        .from('tenants')
+        .select('settings')
+        .eq('id', ctx.user.tenantId)
+        .single();
+      if (error) throw error;
+
+      return (data?.settings as BrandingSettings | null) ?? null;
     } catch (error) {
       console.error('Error fetching branding:', error);
       throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to fetch branding' });
@@ -43,32 +59,26 @@ export const brandingRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       try {
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-
         if (!ctx.user?.id) throw new TRPCError({ code: 'UNAUTHORIZED' });
-        const tenantId = await getTenantIdFromUser(ctx.user.id);
-        
-        // Check if branding exists for this tenant
-        const existingResults = await db.select().from(brokerageBranding).where(eq(brokerageBranding.tenantId, tenantId)).limit(1);
-        const existing = existingResults[0] || null;
+        const supabase = getSupabaseAdmin();
 
-        if (existing) {
-          // Update existing
-          await db
-            .update(brokerageBranding)
-            .set({
-              ...input,
-              updatedAt: new Date().toISOString(),
-            })
-            .where(eq(brokerageBranding.tenantId, tenantId));
-        } else {
-          // Create new
-          await db.insert(brokerageBranding).values({
-            tenantId: tenantId,
-            ...input,
-          });
-        }
+        const { data: existing } = await supabase
+          .from('tenants')
+          .select('settings')
+          .eq('id', ctx.user.tenantId)
+          .single();
+
+        const settings: BrandingSettings = {
+          ...(existing?.settings as BrandingSettings | null),
+          ...input,
+          updatedAt: new Date().toISOString(),
+        };
+
+        const { error } = await supabase
+          .from('tenants')
+          .update({ settings, updated_at: new Date().toISOString() })
+          .eq('id', ctx.user.tenantId);
+        if (error) throw error;
 
         return { success: true };
       } catch (error) {
@@ -87,42 +97,39 @@ export const brandingRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         if (!ctx.user?.id) throw new TRPCError({ code: 'UNAUTHORIZED' });
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        const tenantId = await getTenantIdFromUser(ctx.user.id);
+        const supabase = getSupabaseAdmin();
 
         const buffer = await input.file.arrayBuffer();
-        const fileName = `branding-logo-${tenantId}-${Date.now()}.${input.file.name.split('.').pop()}`;
+        const fileName = `branding-logo-${ctx.user.tenantId}-${Date.now()}.${input.file.name.split('.').pop()}`;
 
-        // Upload to S3
         const { url } = await storagePut(
           `branding/${fileName}`,
           Buffer.from(buffer),
           input.file.type
         );
 
-        // Update branding with logo URL
-        const existingResults = await db.select().from(brokerageBranding).where(eq(brokerageBranding.tenantId, tenantId)).limit(1);
-        const existing = existingResults[0] || null;
+        const { data: existing } = await supabase
+          .from('tenants')
+          .select('settings')
+          .eq('id', ctx.user.tenantId)
+          .single();
 
-        if (existing) {
-          await db
-            .update(brokerageBranding)
-            .set({
-              logoUrl: url,
-              logoFileName: fileName,
-              updatedAt: new Date().toISOString(),
-            })
-            .where(eq(brokerageBranding.tenantId, tenantId));
-        } else {
-          await db.insert(brokerageBranding).values({
-            tenantId: tenantId,
-            brokerageName: 'My Brokerage',
-            logoUrl: url,
-            logoFileName: fileName,
-          });
-        }
+        const settings: BrandingSettings = {
+          brokerageName: 'My Brokerage',
+          primaryColor: '#10b981',
+          secondaryColor: '#3b82f6',
+          accentColor: '#8b5cf6',
+          ...(existing?.settings as BrandingSettings | null),
+          logoUrl: url,
+          logoFileName: fileName,
+          updatedAt: new Date().toISOString(),
+        };
+
+        const { error } = await supabase
+          .from('tenants')
+          .update({ settings, updated_at: new Date().toISOString() })
+          .eq('id', ctx.user.tenantId);
+        if (error) throw error;
 
         return { url, fileName };
       } catch (error) {

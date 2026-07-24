@@ -1,179 +1,217 @@
-import { eq, desc } from "drizzle-orm";
-import { uploads, transactions, auditLogs, users } from "../drizzle/schema";
-import type { InferInsertModel } from 'drizzle-orm';
+import { getSupabaseAdmin } from './lib/supabase';
 
-type InsertUpload = InferInsertModel<typeof uploads>;
-type InsertTransaction = InferInsertModel<typeof transactions>;
-import { getDb } from "./db";
+export interface InsertUpload {
+  tenantId: string;
+  userId: string;
+  fileName: string;
+  recordCount: number;
+  fileSize?: number | null;
+  validationTimeMs?: number | null;
+  parsingTimeMs?: number | null;
+  uploadTimeMs?: number | null;
+  totalTimeMs?: number | null;
+  status: 'success' | 'failed' | 'partial';
+}
 
-/**
- * Create a new upload record
- */
-export async function createUpload(upload: InsertUpload): Promise<number> {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-
-  const result = await db.insert(uploads).values(upload);
-  // @ts-ignore - insertId exists on mysql2 result
-  return Number(result[0].insertId);
+export interface InsertTransaction {
+  tenantId: string;
+  uploadId: string;
+  loopId?: string | null;
+  loopViewUrl?: string | null;
+  loopName?: string | null;
+  loopStatus?: string | null;
+  createdDate?: string | null;
+  closingDate?: string | null;
+  listingDate?: string | null;
+  offerDate?: string | null;
+  address?: string | null;
+  price?: number;
+  propertyType?: string | null;
+  bedrooms?: number;
+  bathrooms?: number;
+  squareFootage?: number;
+  city?: string | null;
+  state?: string | null;
+  county?: string | null;
+  leadSource?: string | null;
+  agents?: string | null;
+  earnestMoney?: number;
+  salePrice?: number;
+  commissionRate?: number;
+  commissionTotal?: number;
+  buySideCommission?: number;
+  sellSideCommission?: number;
+  companyDollar?: number;
+  referralSource?: string | null;
+  referralPercentage?: number;
+  complianceStatus?: string | null;
+  tags?: string | null;
+  originalPrice?: number;
+  yearBuilt?: number;
+  lotSize?: number;
 }
 
 /**
- * Get all uploads for a user
+ * Create a new upload record. Returns the new upload's uuid.
  */
-export async function getUserUploads(userId: number) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
+export async function createUpload(upload: InsertUpload): Promise<string> {
+  const supabase = getSupabaseAdmin();
 
-  return await db
-    .select()
-    .from(uploads)
-    .where(eq(uploads.userId, userId))
-    .orderBy(desc(uploads.uploadedAt));
+  const { data, error } = await supabase
+    .from('uploads')
+    .insert({
+      tenant_id: upload.tenantId,
+      user_id: upload.userId,
+      file_name: upload.fileName,
+      record_count: upload.recordCount,
+      file_size: upload.fileSize ?? null,
+      validation_time_ms: upload.validationTimeMs ?? null,
+      parsing_time_ms: upload.parsingTimeMs ?? null,
+      upload_time_ms: upload.uploadTimeMs ?? null,
+      total_time_ms: upload.totalTimeMs ?? null,
+      status: upload.status,
+    })
+    .select('id')
+    .single();
+
+  if (error || !data) throw new Error(`Failed to create upload: ${error?.message}`);
+  return data.id;
 }
 
 /**
- * Get a specific upload by ID
+ * Get all uploads for a tenant (upload history is shared across a
+ * brokerage's users, not siloed per-uploader).
  */
-export async function getUploadById(uploadId: number, userId: number) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
+export async function getUserUploads(tenantId: string) {
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase
+    .from('uploads')
+    .select('*')
+    .eq('tenant_id', tenantId)
+    .order('uploaded_at', { ascending: false });
 
-  const result = await db
-    .select()
-    .from(uploads)
-    .where(eq(uploads.id, uploadId))
-    .limit(1);
-
-  if (result.length === 0) return null;
-  
-  // Verify ownership
-  if (result[0].userId !== userId) {
-    throw new Error("Unauthorized");
-  }
-
-  return result[0];
+  if (error) throw new Error(`Failed to fetch uploads: ${error.message}`);
+  return data ?? [];
 }
 
 /**
- * Bulk insert transactions with error handling and retry logic
+ * Get a specific upload by ID, scoped to the tenant.
+ */
+export async function getUploadById(uploadId: string, tenantId: string) {
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase
+    .from('uploads')
+    .select('*')
+    .eq('id', uploadId)
+    .maybeSingle();
+
+  if (error) throw new Error(`Failed to fetch upload: ${error.message}`);
+  if (!data) return null;
+  if (data.tenant_id !== tenantId) throw new Error('Unauthorized');
+  return data;
+}
+
+/**
+ * Bulk insert transaction rows into the live `loops` table, tagged with
+ * upload_id so they're grouped as one CSV import. Reuses loops' existing
+ * column set rather than a parallel transactions table.
  */
 export async function createTransactions(transactionList: InsertTransaction[]) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
+  const supabase = getSupabaseAdmin();
+  const now = new Date().toISOString();
 
-  // Insert in batches of 100 to avoid MySQL max_allowed_packet limit (default 4MB)
-  // Each transaction row can be ~1-2KB, so 100 rows = ~100-200KB per batch
-  const batchSize = 100;
-  const failedBatches: { batchIndex: number; error: Error }[] = [];
-  
-  for (let i = 0; i < transactionList.length; i += batchSize) {
-    const batchIndex = Math.floor(i / batchSize);
-    const batch = transactionList.slice(i, i + batchSize);
-    
-    try {
-      await db.insert(transactions).values(batch);
-    } catch (error) {
-      const err = error instanceof Error ? error : new Error(String(error));
-      console.error(`Failed to insert batch ${batchIndex} (rows ${i}-${Math.min(i + batchSize, transactionList.length)})`, err);
-      
-      // Try smaller batch size if this batch failed (50 rows per retry)
-      if (batch.length > 50) {
-        console.log(`Retrying batch ${batchIndex} with smaller size (50 rows)...`);
-        try {
-          const smallBatchSize = 50;
-          for (let j = 0; j < batch.length; j += smallBatchSize) {
-            const smallBatch = batch.slice(j, j + smallBatchSize);
-            await db.insert(transactions).values(smallBatch);
-          }
-          console.log(`Successfully inserted batch ${batchIndex} with smaller batch size`);
-          continue;
-        } catch (retryError) {
-          const retryErr = retryError instanceof Error ? retryError : new Error(String(retryError));
-          console.error(`Retry failed for batch ${batchIndex}`, retryErr);
-          failedBatches.push({ batchIndex, error: retryErr });
-        }
-      } else {
-        failedBatches.push({ batchIndex, error: err });
-      }
+  const rows = transactionList.map((t) => {
+    const agentNames = (t.agents || '').split(',').map((a) => a.trim()).filter(Boolean);
+    return {
+      tenant_id: t.tenantId,
+      upload_id: t.uploadId,
+      dotloop_loop_id: t.loopId || null,
+      view_url: t.loopViewUrl || null,
+      loop_name: t.loopName || null,
+      loop_status: t.loopStatus || null,
+      created_at_dotloop: t.createdDate || null,
+      closing_date: t.closingDate || null,
+      listing_date: t.listingDate || null,
+      offer_date: t.offerDate || null,
+      address: t.address || null,
+      listing_price: t.price || 0,
+      property_type: t.propertyType || null,
+      bedrooms: t.bedrooms ? String(t.bedrooms) : null,
+      bathrooms: t.bathrooms ? String(t.bathrooms) : null,
+      square_footage: t.squareFootage ? String(t.squareFootage) : null,
+      city: t.city || null,
+      state: t.state || null,
+      county: t.county || null,
+      referral_source: t.referralSource || null,
+      listing_agent: agentNames[0] || null,
+      buying_agent: agentNames[1] || null,
+      earnest_money: t.earnestMoney || 0,
+      sale_price: t.salePrice || 0,
+      commission_rate: t.commissionRate || 0,
+      total_commission: t.commissionTotal || 0,
+      commission_buy_side: t.buySideCommission || 0,
+      commission_sell_side: t.sellSideCommission || 0,
+      referral_pct: t.referralPercentage || 0,
+      compliance_status: t.complianceStatus || null,
+      tags: t.tags || null,
+      original_price: t.originalPrice || 0,
+      year_built: t.yearBuilt ? String(t.yearBuilt) : null,
+      lot_size: t.lotSize ? String(t.lotSize) : null,
+      created_at: now,
+      updated_at: now,
+    };
+  });
+
+  const batchSize = 200;
+  for (let i = 0; i < rows.length; i += batchSize) {
+    const batch = rows.slice(i, i + batchSize);
+    const { error } = await supabase.from('loops').insert(batch);
+    if (error) {
+      throw new Error(
+        `Failed to insert batch starting at row ${i}: ${error.message}. ` +
+        `Total records attempted: ${rows.length}`
+      );
     }
   }
-  
-  // If there were failed batches, throw an error with details
-  if (failedBatches.length > 0) {
-    const failedBatchIndices = failedBatches.map(fb => fb.batchIndex).join(', ');
-    const firstError = failedBatches[0].error.message;
-    throw new Error(
-      `Failed to insert ${failedBatches.length} batch(es) (indices: ${failedBatchIndices}). ` +
-      `First error: ${firstError}. ` +
-      `Total records attempted: ${transactionList.length}`
-    );
-  }
 }
 
 /**
- * Get all transactions for a specific upload
+ * Get all transaction (loop) rows for a specific upload.
  */
-export async function getTransactionsByUploadId(uploadId: number, userId: number) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
+export async function getTransactionsByUploadId(uploadId: string, tenantId: string) {
+  const upload = await getUploadById(uploadId, tenantId);
+  if (!upload) throw new Error('Upload not found');
 
-  // First verify the upload belongs to the user
-  const upload = await getUploadById(uploadId, userId);
-  if (!upload) throw new Error("Upload not found");
-
-  return await db
-    .select()
-    .from(transactions)
-    .where(eq(transactions.uploadId, uploadId));
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase.from('loops').select('*').eq('upload_id', uploadId);
+  if (error) throw new Error(`Failed to fetch transactions: ${error.message}`);
+  return data ?? [];
 }
 
 /**
- * Get all transactions for a user (across all uploads)
+ * Delete an upload and its loop rows (cascades via upload_id FK).
  */
-export async function getUserTransactions(userId: number) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
+export async function deleteUpload(uploadId: string, tenantId: string, isAdminAction: boolean = false, adminUser?: any) {
+  const upload = await getUploadById(uploadId, tenantId);
+  if (!upload) throw new Error('Upload not found');
 
-  return await db
-    .select()
-    .from(transactions)
-    .where(eq(transactions.userId, userId))
-    .orderBy(desc(transactions.createdAt));
-}
+  const supabase = getSupabaseAdmin();
+  const { error } = await supabase.from('uploads').delete().eq('id', uploadId);
+  if (error) throw new Error(`Failed to delete upload: ${error.message}`);
 
-/**
- * Delete an upload and all its transactions
- */
-export async function deleteUpload(uploadId: number, userId: number, isAdminAction: boolean = false, adminUser?: any) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-
-  // Verify ownership
-  const upload = await getUploadById(uploadId, userId);
-  if (!upload) throw new Error("Upload not found");
-
-  // Delete transactions first (foreign key constraint)
-  await db.delete(transactions).where(eq(transactions.uploadId, uploadId));
-  
-  // Then delete the upload
-  await db.delete(uploads).where(eq(uploads.id, uploadId));
-
-  // Log admin action if applicable
   if (isAdminAction && adminUser) {
-    const { getTenantIdFromUser } = await import('./lib/tenant-context');
-    const tenantId = await getTenantIdFromUser(adminUser.id);
-    
-    await db.insert(auditLogs).values({
-      tenantId,
-      adminId: adminUser.id,
-      adminName: adminUser.name || 'Unknown Admin',
-      adminEmail: adminUser.email || undefined,
+    await supabase.from('audit_log').insert({
+      tenant_id: tenantId,
+      user_id: adminUser.id,
       action: 'upload_deleted',
-      targetType: 'upload',
-      targetId: uploadId,
-      targetName: upload.fileName,
-      details: JSON.stringify({ uploadedBy: userId, recordCount: upload.recordCount }),
+      resource_type: 'upload',
+      resource_id: uploadId,
+      details: {
+        adminName: adminUser.name || 'Unknown Admin',
+        adminEmail: adminUser.email ?? null,
+        targetName: upload.file_name,
+        raw: JSON.stringify({ uploadedBy: upload.user_id, recordCount: upload.record_count }),
+      },
     });
   }
 }

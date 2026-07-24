@@ -1,63 +1,24 @@
 /**
  * Commission Management Router - Phase 3: Commission Management (3.1-3.4)
  * Handles commission plans, agent assignments, calculations, and audit trails
+ *
+ * NOTE: the live commission-management UI components (CommissionPlansManager,
+ * BulkPlanAssignment, CommissionCalculator, AgentLeaderboardWithExport — all
+ * @ts-nocheck) actually call trpc.commission.getTeams/getAssignments/
+ * saveAssignments/savePlan/deletePlan/calculate, none of which this router
+ * has ever exported — that mismatch predates this migration and is a
+ * separate, substantial product gap, not something introduced or fixed
+ * here. This migration only carries forward the 5 procedures that already
+ * existed (createPlan, getPlans, assignAgent, calculateCommission,
+ * getCommissionAudit) onto the new commission_plans/agent_assignments
+ * tables and the live loops table.
  */
 
 import { z } from 'zod';
 import { protectedProcedure, router } from '../_core/trpc';
 import { TRPCError } from '@trpc/server';
-import { commissionPlans, agentAssignments, transactions } from '../../drizzle/schema';
-import { getDb } from '../db';
-import { eq, and, gte, lte } from 'drizzle-orm';
+import { getSupabaseAdmin } from '../lib/supabase';
 import { logAuditEvent } from '../lib/audit-logger';
-
-export interface CommissionPlan {
-  id: number;
-  tenantId: number;
-  name: string;
-  description: string;
-  type: 'flat' | 'tiered' | 'hybrid';
-  basePercentage: number;
-  tiers: Array<{
-    minVolume: number;
-    maxVolume: number;
-    percentage: number;
-  }>;
-  bonusStructure: Array<{
-    metric: string;
-    threshold: number;
-    bonusPercentage: number;
-  }>;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-export interface AgentAssignment {
-  id: number;
-  tenantId: number;
-  agentId: number;
-  agentName: string;
-  planId: number;
-  planName: string;
-  commissionPercentage: number;
-  buySidePercentage: number;
-  sellSidePercentage: number;
-  assignedAt: Date;
-}
-
-export interface CommissionCalculation {
-  transactionId: number;
-  transactionName: string;
-  price: number;
-  commissionRate: number;
-  totalCommission: number;
-  buySideCommission: number;
-  sellSideCommission: number;
-  companyDollar: number;
-  agentCommission: number;
-  bonusAmount: number;
-  notes: string;
-}
 
 export const commissionManagementRouter = router({
   /**
@@ -92,36 +53,29 @@ export const commissionManagementRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       try {
-        const tenantId = ctx.user.id as number;
-        if (!tenantId) {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'No tenant context',
-          });
-        }
+        const supabase = getSupabaseAdmin();
+        const now = new Date().toISOString();
 
-        const db = await getDb();
-        if (!db) {
-          throw new TRPCError({
-            code: 'INTERNAL_SERVER_ERROR',
-            message: 'Database connection failed',
-          });
-        }
+        const { data, error } = await supabase
+          .from('commission_plans')
+          .insert({
+            tenant_id: ctx.user.tenantId,
+            name: input.name,
+            description: input.description || '',
+            type: input.type,
+            split_percentage: input.basePercentage,
+            tiers: input.tiers ?? [],
+            use_sliding: input.type === 'tiered',
+            created_at: now,
+            updated_at: now,
+          })
+          .select('id')
+          .single();
+        if (error || !data) throw new Error(error?.message ?? 'Insert failed');
 
-        const result = await db.insert(commissionPlans).values({
-          id: `plan_${Date.now()}`,
-          tenantId,
-          name: input.name,
-          description: input.description || '',
-          splitPercentage: Math.round(input.basePercentage * 100),
-          tiers: input.tiers ? JSON.stringify(input.tiers) : '[]',
-          useSliding: input.type === 'tiered' ? 1 : 0,
-        } as any);
-
-        // Log audit event
         await logAuditEvent({
-          tenantId,
-          adminId: ctx.user.id as number,
+          tenantId: ctx.user.tenantId,
+          adminId: ctx.user.id,
           adminName: ctx.user.email || 'Unknown',
           action: 'user_created',
           targetType: 'system',
@@ -129,14 +83,11 @@ export const commissionManagementRouter = router({
           details: `Created new commission plan with type: ${input.type}`,
         });
 
-        return { success: true, planId: result[0] };
+        return { success: true, planId: data.id };
       } catch (error) {
         console.error('Create plan error:', error);
         if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to create commission plan',
-        });
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to create commission plan' });
       }
     }),
 
@@ -145,38 +96,21 @@ export const commissionManagementRouter = router({
    */
   getPlans: protectedProcedure.query(async ({ ctx }) => {
     try {
-      const tenantId = ctx.user.id as number;
-      if (!tenantId) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'No tenant context',
-        });
-      }
+      const supabase = getSupabaseAdmin();
+      const { data, error } = await supabase
+        .from('commission_plans')
+        .select('*')
+        .eq('tenant_id', ctx.user.tenantId);
+      if (error) throw new Error(error.message);
 
-      const db = await getDb();
-      if (!db) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Database connection failed',
-        });
-      }
-
-      const plans = await db
-        .select()
-        .from(commissionPlans)
-        .where(eq(commissionPlans.tenantId, tenantId));
-
-      return plans.map((plan) => ({
+      return (data ?? []).map((plan) => ({
         ...plan,
-        tiers: plan.tiers ? JSON.parse(plan.tiers) : [],
+        tiers: plan.tiers ?? [],
       }));
     } catch (error) {
       console.error('Get plans error:', error);
       if (error instanceof TRPCError) throw error;
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Failed to fetch commission plans',
-      });
+      throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to fetch commission plans' });
     }
   }),
 
@@ -186,65 +120,52 @@ export const commissionManagementRouter = router({
   assignAgent: protectedProcedure
     .input(
       z.object({
-        agentId: z.number(),
         agentName: z.string(),
-        planId: z.number(),
-        commissionPercentage: z.number().min(0).max(100),
-        buySidePercentage: z.number().min(0).max(100),
-        sellSidePercentage: z.number().min(0).max(100),
+        planId: z.string(),
+        commissionPercentage: z.number().min(0).max(100).optional(),
+        buySidePercentage: z.number().min(0).max(100).optional(),
+        sellSidePercentage: z.number().min(0).max(100).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
       try {
-        const tenantId = ctx.user.id as number;
-        if (!tenantId) {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'No tenant context',
-          });
-        }
+        const supabase = getSupabaseAdmin();
+        const now = new Date().toISOString();
 
-        const db = await getDb();
-        if (!db) {
-          throw new TRPCError({
-            code: 'INTERNAL_SERVER_ERROR',
-            message: 'Database connection failed',
-          });
-        }
+        const { data: existing } = await supabase
+          .from('agent_assignments')
+          .select('id')
+          .eq('tenant_id', ctx.user.tenantId)
+          .eq('agent_name', input.agentName)
+          .maybeSingle();
 
-        // Check if assignment already exists
-        const existing = await db
-          .select()
-          .from(agentAssignments)
-          .where(
-            and(
-              eq(agentAssignments.tenantId, tenantId),
-              eq(agentAssignments.agentName, input.agentName)
-            )
-          );
-
-        if (existing.length > 0) {
-          // Update existing
-          await db
-            .update(agentAssignments)
-            .set({
-              planId: String(input.planId),
+        if (existing) {
+          const { error } = await supabase
+            .from('agent_assignments')
+            .update({
+              plan_id: input.planId,
+              buy_side_percentage: input.buySidePercentage,
+              sell_side_percentage: input.sellSidePercentage,
+              updated_at: now,
             })
-            .where(eq(agentAssignments.id, existing[0].id));
+            .eq('id', existing.id);
+          if (error) throw new Error(error.message);
         } else {
-          // Create new
-          await db.insert(agentAssignments).values({
-            id: `assign_${Date.now()}`,
-            tenantId,
-            agentName: input.agentName,
-            planId: String(input.planId),
-          } as any);
+          const { error } = await supabase.from('agent_assignments').insert({
+            tenant_id: ctx.user.tenantId,
+            agent_name: input.agentName,
+            plan_id: input.planId,
+            buy_side_percentage: input.buySidePercentage,
+            sell_side_percentage: input.sellSidePercentage,
+            created_at: now,
+            updated_at: now,
+          });
+          if (error) throw new Error(error.message);
         }
 
-        // Log audit event
         await logAuditEvent({
-          tenantId,
-          adminId: ctx.user.id as number,
+          tenantId: ctx.user.tenantId,
+          adminId: ctx.user.id,
           adminName: ctx.user.email || 'Unknown',
           action: 'user_role_changed',
           targetType: 'user',
@@ -256,67 +177,37 @@ export const commissionManagementRouter = router({
       } catch (error) {
         console.error('Assign agent error:', error);
         if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to assign agent',
-        });
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to assign agent' });
       }
     }),
 
   /**
-   * Priority 3.3: Calculate commission for transaction
+   * Priority 3.3: Calculate commission for a given price/plan
    */
   calculateCommission: protectedProcedure
     .input(
       z.object({
-        transactionId: z.number(),
+        transactionId: z.string().optional(),
         price: z.number(),
-        agentId: z.number(),
-        planId: z.number(),
+        planId: z.string(),
       })
     )
     .query(async ({ ctx, input }) => {
       try {
-        const tenantId = ctx.user.id as number;
-        if (!tenantId) {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'No tenant context',
-          });
-        }
+        const supabase = getSupabaseAdmin();
+        const { data: planData, error } = await supabase
+          .from('commission_plans')
+          .select('*')
+          .eq('tenant_id', ctx.user.tenantId)
+          .eq('id', input.planId)
+          .maybeSingle();
+        if (error) throw new Error(error.message);
+        if (!planData) throw new TRPCError({ code: 'NOT_FOUND', message: 'Commission plan not found' });
 
-        const db = await getDb();
-        if (!db) {
-          throw new TRPCError({
-            code: 'INTERNAL_SERVER_ERROR',
-            message: 'Database connection failed',
-          });
-        }
+        let commissionRate = (planData.split_percentage || 0) / 100;
 
-        // Get plan details
-        const plan = await db
-          .select()
-          .from(commissionPlans)
-          .where(
-            and(
-              eq(commissionPlans.tenantId, tenantId),
-              eq(commissionPlans.id, String(input.planId))
-            )
-          );
-
-        if (plan.length === 0) {
-          throw new TRPCError({
-            code: 'NOT_FOUND',
-            message: 'Commission plan not found',
-          });
-        }
-
-        const planData = plan[0];
-        let commissionRate = (planData.splitPercentage || 0) / 100;
-
-        // Apply tiered rates if applicable
-        if (planData.useSliding) {
-          const tiers = planData.tiers ? JSON.parse(planData.tiers) : [];
+        if (planData.use_sliding) {
+          const tiers = planData.tiers ?? [];
           for (const tier of tiers) {
             if (input.price >= tier.minVolume && input.price <= tier.maxVolume) {
               commissionRate = tier.percentage;
@@ -325,19 +216,17 @@ export const commissionManagementRouter = router({
           }
         }
 
-        // Calculate base commission
         const totalCommission = (input.price * commissionRate) / 100;
         const buySideCommission = (totalCommission * 50) / 100;
         const sellSideCommission = (totalCommission * 50) / 100;
         const companyDollar = (totalCommission * 20) / 100;
         const agentCommission = totalCommission - companyDollar;
 
-        // Apply royalty if applicable
         let bonusAmount = 0;
-        if (planData.royaltyPercentage) {
-          bonusAmount = (input.price * planData.royaltyPercentage) / 100;
-          if (planData.royaltyCap && bonusAmount > planData.royaltyCap) {
-            bonusAmount = planData.royaltyCap;
+        if (planData.royalty_percentage) {
+          bonusAmount = (input.price * planData.royalty_percentage) / 100;
+          if (planData.royalty_cap && bonusAmount > planData.royalty_cap) {
+            bonusAmount = planData.royalty_cap;
           }
         }
 
@@ -356,10 +245,7 @@ export const commissionManagementRouter = router({
       } catch (error) {
         console.error('Calculate commission error:', error);
         if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to calculate commission',
-        });
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to calculate commission' });
       }
     }),
 
@@ -371,63 +257,40 @@ export const commissionManagementRouter = router({
       z.object({
         startDate: z.string().optional(),
         endDate: z.string().optional(),
-        agentId: z.number().optional(),
+        agentName: z.string().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
       try {
-        const tenantId = ctx.user.id as number;
-        if (!tenantId) {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'No tenant context',
+        const supabase = getSupabaseAdmin();
+
+        let query = supabase.from('loops').select('*').eq('tenant_id', ctx.user.tenantId);
+        if (input.startDate) query = query.gte('closing_date', input.startDate);
+        if (input.endDate) query = query.lte('closing_date', input.endDate);
+
+        const { data: txs, error } = await query;
+        if (error) throw new Error(error.message);
+
+        let filtered = txs ?? [];
+        if (input.agentName) {
+          filtered = filtered.filter((t) => {
+            const agents = [t.listing_agent, t.buying_agent].filter(Boolean);
+            return agents.some((a: string) => a === input.agentName);
           });
         }
 
-        const db = await getDb();
-        if (!db) {
-          throw new TRPCError({
-            code: 'INTERNAL_SERVER_ERROR',
-            message: 'Database connection failed',
-          });
-        }
-
-        // Get transactions with commission data
-        let whereConditions = [eq(transactions.tenantId, tenantId)];
-        if (input.startDate) {
-          whereConditions.push(gte(transactions.closingDate, input.startDate));
-        }
-        if (input.endDate) {
-          whereConditions.push(lte(transactions.closingDate, input.endDate));
-        }
-
-        const txs = await db
-          .select()
-          .from(transactions)
-          .where(and(...whereConditions));
-
-        // Filter by agent if specified
-        let filtered = txs;
-        if (input.agentId !== undefined) {
-          filtered = txs.filter((t) => {
-            const agents = t.agents ? t.agents.split(',').map((a) => a.trim()) : [];
-            return agents.some((a) => a === input.agentId!.toString());
-          });
-        }
-
-        // Calculate audit data
         const auditData = filtered.map((tx) => ({
           transactionId: tx.id,
-          transactionName: tx.loopName,
-          closingDate: tx.closingDate,
-          price: tx.price,
-          commissionRate: tx.commissionRate || 0,
-          totalCommission: tx.commissionTotal || 0,
-          buySideCommission: tx.buySideCommission || 0,
-          sellSideCommission: tx.sellSideCommission || 0,
-          companyDollar: tx.companyDollar || 0,
-          agentCommission: (tx.commissionTotal || 0) - (tx.companyDollar || 0),
-          status: tx.loopStatus,
+          transactionName: tx.loop_name,
+          closingDate: tx.closing_date,
+          price: tx.listing_price,
+          commissionRate: tx.commission_rate || 0,
+          totalCommission: tx.total_commission || 0,
+          buySideCommission: tx.commission_buy_side || 0,
+          sellSideCommission: tx.commission_sell_side || 0,
+          companyDollar: 0,
+          agentCommission: tx.total_commission || 0,
+          status: tx.loop_status,
         }));
 
         return {
@@ -440,10 +303,7 @@ export const commissionManagementRouter = router({
       } catch (error) {
         console.error('Get commission audit error:', error);
         if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to fetch commission audit',
-        });
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to fetch commission audit' });
       }
     }),
 });

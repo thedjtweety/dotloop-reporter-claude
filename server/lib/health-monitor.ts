@@ -5,7 +5,7 @@
  * for troubleshooting server issues.
  */
 
-import { getDb } from '../db';
+import { getSupabaseAdmin } from './supabase';
 
 export interface HealthStatus {
   status: 'healthy' | 'degraded' | 'unhealthy';
@@ -40,12 +40,12 @@ async function checkDatabase(): Promise<HealthCheck> {
   const start = Date.now();
   
   try {
-    const db = await getDb();
-    if (!db) {
+    const { error: dbError } = await getSupabaseAdmin().from('tenants').select('id', { head: true, count: 'exact' }).limit(1);
+    if (dbError) {
       return {
         name: 'Database Connection',
         status: 'fail',
-        message: 'Database connection not available',
+        message: `Database connection failed: ${dbError.message}`,
         duration: Date.now() - start,
       };
     }

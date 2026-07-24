@@ -3,8 +3,7 @@ import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, protectedProcedure, router } from "./_core/trpc";
 import { z } from "zod";
-import { eq } from 'drizzle-orm';
-import { uploads } from '../drizzle/schema';
+import { getSupabaseAdmin } from './lib/supabase';
 import { validateTransactionBatch } from './transactionValidator';
 import { TRPCError } from '@trpc/server';
 import { adminRouter } from './adminRouter';
@@ -20,13 +19,10 @@ import { reportingRouter } from './routers/reportingRouter';
 import {
   createUpload,
   getUserUploads,
-  getUploadById,
   createTransactions,
   getTransactionsByUploadId,
-  getUserTransactions,
   deleteUpload,
 } from "./uploadDb";
-// InsertTransaction is now inferred in uploadDb.ts
 
 export const appRouter = router({
     // if you need to use socket.io, read and register route in server/_core/index.ts, all api should start with '/api/' so that the gateway can route correctly
@@ -43,9 +39,9 @@ export const appRouter = router({
   }),
 
   uploads: router({
-    // Get all uploads for the current user
+    // Get all uploads for the current tenant
     list: protectedProcedure.query(async ({ ctx }) => {
-      return await getUserUploads(ctx.user.id);
+      return await getUserUploads(ctx.user.tenantId);
     }),
 
     // Create a new upload with transactions
@@ -65,7 +61,7 @@ export const appRouter = router({
         // Rate limiting: prevent single user from uploading too many files
         const { globalRateLimiter } = await import('./lib/rate-limiter');
         const rateLimitKey = `upload:${ctx.user.id}`;
-        
+
         if (!globalRateLimiter.isAllowed(rateLimitKey)) {
           const resetTime = new Date(globalRateLimiter.getResetTime(rateLimitKey));
           throw new TRPCError({
@@ -73,13 +69,9 @@ export const appRouter = router({
             message: `Rate limit exceeded. Maximum 100 uploads per minute. Resets at ${resetTime.toISOString()}`,
           });
         }
-        
-        const uploadStartTime = Date.now();
-        
-        // Get tenant context
-        const { getTenantIdFromUser } = await import('./lib/tenant-context');
-        const tenantId = await getTenantIdFromUser(ctx.user.id);
-        
+
+        const tenantId = ctx.user.tenantId;
+
         // Create upload record
         const uploadId = await createUpload({
           tenantId,
@@ -89,7 +81,7 @@ export const appRouter = router({
           fileSize: input.fileSize ?? null,
           validationTimeMs: input.validationTimeMs ?? null,
           parsingTimeMs: input.parsingTimeMs ?? null,
-          uploadTimeMs: input.uploadTimeMs ?? null, // Will be calculated after transaction insert
+          uploadTimeMs: input.uploadTimeMs ?? null,
           totalTimeMs: input.totalTimeMs ?? null,
           status: 'success',
         });
@@ -98,7 +90,6 @@ export const appRouter = router({
         const transactionsToInsert = input.transactions.map((t: any) => ({
           tenantId,
           uploadId,
-          userId: ctx.user.id,
           loopId: t.loopId || null,
           loopViewUrl: t.loopViewUrl || null,
           loopName: t.loopName || null,
@@ -118,7 +109,6 @@ export const appRouter = router({
           county: t.county || null,
           leadSource: t.leadSource || null,
           agents: t.agents || null,
-          createdBy: t.createdBy || null,
           earnestMoney: t.earnestMoney || 0,
           salePrice: t.salePrice || 0,
           commissionRate: t.commissionRate || 0,
@@ -133,18 +123,14 @@ export const appRouter = router({
           originalPrice: t.originalPrice || 0,
           yearBuilt: t.yearBuilt || 0,
           lotSize: t.lotSize || 0,
-          subdivision: t.subdivision || null,
         }));
 
         // Validate transactions before insertion
         const validationResult = validateTransactionBatch(transactionsToInsert);
         if (!validationResult.valid && validationResult.errors) {
           // If validation fails, delete the upload record to keep database clean
-          const db = await import('./db').then(m => m.getDb());
-          if (db) {
-            await db.delete(uploads).where(eq(uploads.id, uploadId));
-          }
-          
+          await getSupabaseAdmin().from('uploads').delete().eq('id', uploadId);
+
           const errorSummary = validationResult.errors.slice(0, 5).join('; ');
           const moreErrors = validationResult.errors.length > 5 ? ` (and ${validationResult.errors.length - 5} more errors)` : '';
           throw new Error(`Data validation failed: ${errorSummary}${moreErrors}`);
@@ -155,11 +141,8 @@ export const appRouter = router({
           await createTransactions(validationResult.validData || transactionsToInsert);
         } catch (error) {
           // If transaction insertion fails, delete the upload record to keep database clean
-          const db = await import('./db').then(m => m.getDb());
-          if (db) {
-            await db.delete(uploads).where(eq(uploads.id, uploadId));
-          }
-          
+          await getSupabaseAdmin().from('uploads').delete().eq('id', uploadId);
+
           const errorMsg = error instanceof Error ? error.message : String(error);
           console.error('Transaction insertion failed:', errorMsg);
           throw new Error(
@@ -173,58 +156,56 @@ export const appRouter = router({
 
     // Get transactions for a specific upload
     getTransactions: protectedProcedure
-      .input(z.object({ uploadId: z.number() }))
+      .input(z.object({ uploadId: z.string() }))
       .query(async ({ ctx, input }) => {
         const dbTransactions = await getTransactionsByUploadId(
           input.uploadId,
-          ctx.user.id
+          ctx.user.tenantId
         );
 
         // Convert back to DotloopRecord format
-        return dbTransactions.map((t) => ({
-          loopId: t.loopId || "",
-          loopViewUrl: t.loopViewUrl || "",
-          loopName: t.loopName || "",
-          loopStatus: t.loopStatus || "",
-          createdDate: t.createdDate || "",
-          closingDate: t.closingDate || "",
-          listingDate: t.listingDate || "",
-          offerDate: t.offerDate || "",
+        return dbTransactions.map((t: any) => ({
+          loopId: t.dotloop_loop_id || "",
+          loopViewUrl: t.view_url || "",
+          loopName: t.loop_name || "",
+          loopStatus: t.loop_status || "",
+          createdDate: t.created_at_dotloop || "",
+          closingDate: t.closing_date || "",
+          listingDate: t.listing_date || "",
+          offerDate: t.offer_date || "",
           address: t.address || "",
-          price: t.price || 0,
-          propertyType: t.propertyType || "",
+          price: t.listing_price || 0,
+          propertyType: t.property_type || "",
           bedrooms: t.bedrooms || 0,
           bathrooms: t.bathrooms || 0,
-          squareFootage: t.squareFootage || 0,
+          squareFootage: t.square_footage || 0,
           city: t.city || "",
           state: t.state || "",
           county: t.county || "",
-          leadSource: t.leadSource || "",
-          agents: t.agents || "",
-          createdBy: t.createdBy || "",
-          earnestMoney: t.earnestMoney || 0,
-          salePrice: t.salePrice || 0,
-          commissionRate: t.commissionRate || 0,
-          commissionTotal: t.commissionTotal || 0,
-          buySideCommission: t.buySideCommission || 0,
-          sellSideCommission: t.sellSideCommission || 0,
-          companyDollar: t.companyDollar || 0,
-          referralSource: t.referralSource || "",
-          referralPercentage: t.referralPercentage || 0,
-          complianceStatus: t.complianceStatus || "",
-          tags: t.tags ? JSON.parse(t.tags) : [],
-          originalPrice: t.originalPrice || 0,
-          yearBuilt: t.yearBuilt || 0,
-          lotSize: t.lotSize || 0,
-          subdivision: t.subdivision || "",
+          leadSource: "",
+          agents: [t.listing_agent, t.buying_agent].filter(Boolean).join(', '),
+          earnestMoney: t.earnest_money || 0,
+          salePrice: t.sale_price || 0,
+          commissionRate: t.commission_rate || 0,
+          commissionTotal: t.total_commission || 0,
+          buySideCommission: t.commission_buy_side || 0,
+          sellSideCommission: t.commission_sell_side || 0,
+          companyDollar: 0,
+          referralSource: t.referral_source || "",
+          referralPercentage: t.referral_pct || 0,
+          complianceStatus: t.compliance_status || "",
+          tags: t.tags ? [t.tags] : [],
+          originalPrice: t.original_price || 0,
+          yearBuilt: t.year_built || 0,
+          lotSize: t.lot_size || 0,
         }));
       }),
 
     // Delete an upload
     delete: protectedProcedure
-      .input(z.object({ uploadId: z.number() }))
+      .input(z.object({ uploadId: z.string() }))
       .mutation(async ({ ctx, input }) => {
-        await deleteUpload(input.uploadId, ctx.user.id);
+        await deleteUpload(input.uploadId, ctx.user.tenantId);
         return { success: true };
       }),
   }),

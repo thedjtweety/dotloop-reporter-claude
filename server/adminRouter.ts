@@ -1,10 +1,8 @@
 import { protectedProcedure, protectedProcedureWithErrorHandling, router } from './_core/trpc';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { getDb } from './db';
-import { users, uploads, auditLogs } from '../drizzle/schema';
+import { getSupabaseAdmin } from './lib/supabase';
 import { deleteUpload } from './uploadDb';
-import { eq, desc, sql } from 'drizzle-orm';
 
 /**
  * Admin-only middleware with error handling
@@ -22,42 +20,41 @@ const adminProcedure = protectedProcedureWithErrorHandling.use(({ ctx, next }) =
 
 export const adminRouter = router({
   /**
-   * Get system statistics
+   * Get system statistics for the current tenant
    */
-  getStats: adminProcedure.query(async () => {
-    const db = await getDb();
-    if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Database unavailable' });
+  getStats: adminProcedure.query(async ({ ctx }) => {
+    const supabase = getSupabaseAdmin();
 
-    const [userStats] = await db
-      .select({
-        totalUsers: sql<number>`COUNT(*)`,
-        adminUsers: sql<number>`SUM(CASE WHEN role = 'admin' THEN 1 ELSE 0 END)`,
-        regularUsers: sql<number>`SUM(CASE WHEN role = 'user' THEN 1 ELSE 0 END)`,
-      })
-      .from(users);
+    const { data: tenantUsers, error: usersError } = await supabase
+      .from('users')
+      .select('role')
+      .eq('tenant_id', ctx.user.tenantId);
+    if (usersError) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: usersError.message });
 
-    const [uploadStats] = await db
-      .select({
-        totalUploads: sql<number>`COUNT(*)`,
-        totalRecords: sql<number>`SUM(recordCount)`,
-      })
-      .from(uploads);
+    const { data: tenantUploads, error: uploadsError } = await supabase
+      .from('uploads')
+      .select('record_count')
+      .eq('tenant_id', ctx.user.tenantId);
+    if (uploadsError) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: uploadsError.message });
+
+    const users = tenantUsers ?? [];
+    const uploads = tenantUploads ?? [];
 
     return {
       users: {
-        total: Number(userStats?.totalUsers || 0),
-        admins: Number(userStats?.adminUsers || 0),
-        regular: Number(userStats?.regularUsers || 0),
+        total: users.length,
+        admins: users.filter((u) => u.role === 'admin').length,
+        regular: users.filter((u) => u.role !== 'admin').length,
       },
       uploads: {
-        total: Number(uploadStats?.totalUploads || 0),
-        totalRecords: Number(uploadStats?.totalRecords || 0),
+        total: uploads.length,
+        totalRecords: uploads.reduce((sum, u) => sum + (u.record_count || 0), 0),
       },
     };
   }),
 
   /**
-   * List all users with their upload counts
+   * List all users in the tenant with their upload counts
    */
   listUsers: adminProcedure
     .input(
@@ -66,36 +63,41 @@ export const adminRouter = router({
         offset: z.number().min(0).default(0),
       })
     )
-    .query(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Database unavailable' });
+    .query(async ({ ctx, input }) => {
+      const supabase = getSupabaseAdmin();
 
-      const usersWithUploads = await db
-        .select({
-          id: users.id,
-          openId: users.openId,
-          name: users.name,
-          email: users.email,
-          role: users.role,
-          createdAt: users.createdAt,
-          lastSignedIn: users.lastSignedIn,
-          uploadCount: sql<number>`COUNT(${uploads.id})`,
-        })
-        .from(users)
-        .leftJoin(uploads, eq(users.id, uploads.userId))
-        .groupBy(users.id)
-        .orderBy(desc(users.lastSignedIn))
-        .limit(input.limit)
-        .offset(input.offset);
+      const { data: tenantUsers, error } = await supabase
+        .from('users')
+        .select('*')
+        .eq('tenant_id', ctx.user.tenantId)
+        .order('created_at', { ascending: false })
+        .range(input.offset, input.offset + input.limit - 1);
+      if (error) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: error.message });
 
-      return usersWithUploads.map((u) => ({
-        ...u,
-        uploadCount: Number(u.uploadCount),
+      const { data: tenantUploads, error: uploadsError } = await supabase
+        .from('uploads')
+        .select('user_id')
+        .eq('tenant_id', ctx.user.tenantId);
+      if (uploadsError) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: uploadsError.message });
+
+      const uploadCounts = new Map<string, number>();
+      for (const upload of tenantUploads ?? []) {
+        uploadCounts.set(upload.user_id, (uploadCounts.get(upload.user_id) ?? 0) + 1);
+      }
+
+      return (tenantUsers ?? []).map((u) => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        role: u.role,
+        createdAt: u.created_at,
+        updatedAt: u.updated_at,
+        uploadCount: uploadCounts.get(u.id) ?? 0,
       }));
     }),
 
   /**
-   * Get all uploads across all users
+   * Get all uploads across all users in the tenant
    */
   listAllUploads: adminProcedure
     .input(
@@ -104,41 +106,48 @@ export const adminRouter = router({
         offset: z.number().min(0).default(0),
       })
     )
-    .query(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Database unavailable' });
+    .query(async ({ ctx, input }) => {
+      const supabase = getSupabaseAdmin();
 
-      const allUploads = await db
-        .select({
-          id: uploads.id,
-          fileName: uploads.fileName,
-          recordCount: uploads.recordCount,
-          uploadedAt: uploads.uploadedAt,
-          userId: uploads.userId,
-          userName: users.name,
-          userEmail: users.email,
-        })
-        .from(uploads)
-        .leftJoin(users, eq(uploads.userId, users.id))
-        .orderBy(desc(uploads.uploadedAt))
-        .limit(input.limit)
-        .offset(input.offset);
+      const { data: tenantUploads, error } = await supabase
+        .from('uploads')
+        .select('*')
+        .eq('tenant_id', ctx.user.tenantId)
+        .order('uploaded_at', { ascending: false })
+        .range(input.offset, input.offset + input.limit - 1);
+      if (error) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: error.message });
 
-      return allUploads;
+      const userIds = Array.from(new Set((tenantUploads ?? []).map((u) => u.user_id)));
+      const { data: tenantUsers, error: usersError } = await supabase
+        .from('users')
+        .select('id, name, email')
+        .in('id', userIds.length > 0 ? userIds : ['00000000-0000-0000-0000-000000000000']);
+      if (usersError) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: usersError.message });
+
+      const userMap = new Map((tenantUsers ?? []).map((u) => [u.id, u]));
+
+      return (tenantUploads ?? []).map((upload) => ({
+        id: upload.id,
+        fileName: upload.file_name,
+        recordCount: upload.record_count,
+        uploadedAt: upload.uploaded_at,
+        userId: upload.user_id,
+        userName: userMap.get(upload.user_id)?.name ?? null,
+        userEmail: userMap.get(upload.user_id)?.email ?? null,
+      }));
     }),
 
   /**
-   * Delete an upload (admin can delete any upload)
+   * Delete an upload (admin can delete any upload in the tenant)
    */
   deleteUpload: adminProcedure
     .input(
       z.object({
-        uploadId: z.number(),
-        userId: z.number(),
+        uploadId: z.string(),
       })
     )
     .mutation(async ({ input, ctx }) => {
-      await deleteUpload(input.uploadId, input.userId, true, ctx.user);
+      await deleteUpload(input.uploadId, ctx.user.tenantId, true, ctx.user);
       return { success: true };
     }),
 
@@ -148,38 +157,36 @@ export const adminRouter = router({
   updateUserRole: adminProcedure
     .input(
       z.object({
-        userId: z.number(),
+        userId: z.string(),
         role: z.enum(['admin', 'broker', 'agent', 'viewer']),
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Database unavailable' });
+      const supabase = getSupabaseAdmin();
 
-      // Get user info before update for audit log
-      const userToUpdate = await db.select().from(users).where(eq(users.id, input.userId)).limit(1);
-      const userName = userToUpdate[0]?.name || 'Unknown User';
-      const oldRole = userToUpdate[0]?.role || 'viewer';
+      const { data: userToUpdate } = await supabase
+        .from('users')
+        .select('name, role')
+        .eq('id', input.userId)
+        .maybeSingle();
+      const userName = userToUpdate?.name || 'Unknown User';
+      const oldRole = userToUpdate?.role || 'viewer';
 
-      await db
-        .update(users)
-        .set({ role: input.role })
-        .where(eq(users.id, input.userId));
+      const { error } = await supabase.from('users').update({ role: input.role }).eq('id', input.userId);
+      if (error) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: error.message });
 
-      // Log the action
-      const { getTenantIdFromUser } = await import('./lib/tenant-context');
-      const tenantId = await getTenantIdFromUser(ctx.user.id);
-      
-      await db.insert(auditLogs).values({
-        tenantId,
-        adminId: ctx.user.id,
-        adminName: ctx.user.name || 'Unknown Admin',
-        adminEmail: ctx.user.email || undefined,
+      await supabase.from('audit_log').insert({
+        tenant_id: ctx.user.tenantId,
+        user_id: ctx.user.id,
         action: 'user_role_changed',
-        targetType: 'user',
-        targetId: input.userId,
-        targetName: userName,
-        details: JSON.stringify({ oldRole, newRole: input.role, changedBy: ctx.user.id }),
+        resource_type: 'user',
+        resource_id: input.userId,
+        details: {
+          adminName: ctx.user.name || 'Unknown Admin',
+          adminEmail: ctx.user.email ?? null,
+          targetName: userName,
+          raw: JSON.stringify({ oldRole, newRole: input.role, changedBy: ctx.user.id }),
+        },
       });
 
       return { success: true };
@@ -191,14 +198,10 @@ export const adminRouter = router({
   deleteUser: adminProcedure
     .input(
       z.object({
-        userId: z.number(),
+        userId: z.string(),
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Database unavailable' });
-
-      // Prevent self-deletion
       if (input.userId === ctx.user.id) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
@@ -206,30 +209,33 @@ export const adminRouter = router({
         });
       }
 
-      // Get user info before deletion for audit log
-      const userToDelete = await db.select().from(users).where(eq(users.id, input.userId)).limit(1);
-      const userName = userToDelete[0]?.name || 'Unknown User';
+      const supabase = getSupabaseAdmin();
 
-      // Delete user's uploads first (cascade will handle transactions)
-      await db.delete(uploads).where(eq(uploads.userId, input.userId));
+      const { data: userToDelete } = await supabase
+        .from('users')
+        .select('name')
+        .eq('id', input.userId)
+        .maybeSingle();
+      const userName = userToDelete?.name || 'Unknown User';
 
-      // Delete user
-      await db.delete(users).where(eq(users.id, input.userId));
+      // Delete user's uploads first (loops cascade via upload_id FK)
+      await supabase.from('uploads').delete().eq('user_id', input.userId);
 
-      // Log the action
-      const { getTenantIdFromUser: getTenantId2 } = await import('./lib/tenant-context');
-      const tenantId2 = await getTenantId2(ctx.user.id);
-      
-      await db.insert(auditLogs).values({
-        tenantId: tenantId2,
-        adminId: ctx.user.id,
-        adminName: ctx.user.name || 'Unknown Admin',
-        adminEmail: ctx.user.email || undefined,
+      const { error } = await supabase.from('users').delete().eq('id', input.userId);
+      if (error) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: error.message });
+
+      await supabase.from('audit_log').insert({
+        tenant_id: ctx.user.tenantId,
+        user_id: ctx.user.id,
         action: 'user_deleted',
-        targetType: 'user',
-        targetId: input.userId,
-        targetName: userName,
-        details: JSON.stringify({ deletedBy: ctx.user.id }),
+        resource_type: 'user',
+        resource_id: input.userId,
+        details: {
+          adminName: ctx.user.name || 'Unknown Admin',
+          adminEmail: ctx.user.email ?? null,
+          targetName: userName,
+          raw: JSON.stringify({ deletedBy: ctx.user.id }),
+        },
       });
 
       return { success: true };

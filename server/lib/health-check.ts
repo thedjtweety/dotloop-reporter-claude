@@ -3,7 +3,7 @@
  * Provides monitoring endpoints and readiness probes for production
  */
 
-import { getDb } from '../db';
+import { getSupabaseAdmin } from './supabase';
 
 export interface HealthStatus {
   status: 'healthy' | 'degraded' | 'unhealthy';
@@ -34,13 +34,10 @@ const startTime = Date.now();
 async function checkDatabase(): Promise<{ status: 'connected' | 'disconnected'; responseTime?: number; error?: string }> {
   const start = Date.now();
   try {
-    const db = await getDb();
-    if (!db) {
-      return { status: 'disconnected', error: 'Database instance not available' };
+    const { error: dbError } = await getSupabaseAdmin().from('tenants').select('id', { head: true, count: 'exact' }).limit(1);
+    if (dbError) {
+      return { status: 'disconnected', error: dbError.message };
     }
-
-    // Simple query to verify connection
-    const result = await db.execute('SELECT 1 as ping');
     const responseTime = Date.now() - start;
 
     return { status: 'connected', responseTime };

@@ -1,12 +1,39 @@
 import { z } from 'zod';
 import { protectedProcedure, router } from '../_core/trpc';
-import { getDb } from '../db';
-import { cdaDocuments } from '../../drizzle/schema';
 import { storagePut } from '../storage';
 import { TRPCError } from '@trpc/server';
 import { generateCdaPdf } from '../services/cda-pdf-generator';
-import { eq, desc } from 'drizzle-orm';
-import { getTenantIdFromUser } from '../lib/tenant-utils';
+import { getSupabaseAdmin } from '../lib/supabase';
+
+function toCdaDocument(row: any) {
+  return {
+    id: row.id,
+    documentName: row.document_name,
+    description: row.description,
+    transactionId: row.transaction_id,
+    loopName: row.loop_name,
+    closingCompany: row.closing_company,
+    closingOfficer: row.closing_officer,
+    propertyAddress: row.property_address,
+    salePrice: row.sale_price != null ? Number(row.sale_price) : null,
+    closingDate: row.closing_date,
+    totalCommissionRate: row.total_commission_rate != null ? Number(row.total_commission_rate) : null,
+    listingSide: row.listing_side != null ? Number(row.listing_side) : null,
+    buyingSide: row.buying_side != null ? Number(row.buying_side) : null,
+    referralFee: row.referral_fee != null ? Number(row.referral_fee) : null,
+    franchiseFee: row.franchise_fee != null ? Number(row.franchise_fee) : null,
+    listingAgentSplit: row.listing_agent_split != null ? Number(row.listing_agent_split) : null,
+    buyingAgentSplit: row.buying_agent_split != null ? Number(row.buying_agent_split) : null,
+    agentsData: row.agents_data,
+    deductions: row.deductions,
+    disbursementInstructions: row.disbursement_instructions,
+    pdfUrl: row.pdf_url,
+    pdfFileName: row.pdf_file_name,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
 
 export const cdaBuilderRouter = router({
   // Generate and save CDA PDF
@@ -90,10 +117,8 @@ export const cdaBuilderRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         if (!ctx.user?.id) throw new TRPCError({ code: 'UNAUTHORIZED' });
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        const tenantId = await getTenantIdFromUser(ctx.user.id);
+        const supabase = getSupabaseAdmin();
+        const tenantId = ctx.user.tenantId;
 
         // Generate PDF
         const pdfBuffer = await generateCdaPdf(input.formData, input.agents, input.waterfall, input.branding);
@@ -107,34 +132,40 @@ export const cdaBuilderRouter = router({
         );
 
         // Save CDA document record
-        const cdaId = `cda-${ctx.user.id}-${Date.now()}`;
-        await db.insert(cdaDocuments).values({
-          id: cdaId,
-          tenantId: tenantId,
-          documentName: `${input.formData.propertyAddress} - ${input.formData.closingDate}`,
-          description: `CDA for ${input.formData.buyerName} / ${input.formData.sellerName}`,
-          closingCompany: input.formData.titleCompany,
-          closingOfficer: input.formData.closerName,
-          propertyAddress: input.formData.propertyAddress,
-          salePrice: input.formData.salePrice.toString(),
-          closingDate: input.formData.closingDate,
-          totalCommissionRate: input.formData.totalCommissionRate.toString(),
-          listingSide: input.formData.listingSide.toString(),
-          buyingSide: input.formData.buyingSide.toString(),
-          referralFee: input.formData.referralFee.toString(),
-          franchiseFee: input.formData.franchiseFee.toString(),
-          listingAgentSplit: input.formData.listingAgentSplit.toString(),
-          buyingAgentSplit: input.formData.buyingAgentSplit.toString(),
-          agentsData: JSON.stringify(input.agents),
-          deductions: JSON.stringify(input.deductions),
-          disbursementInstructions: input.formData.disbursementInstructions,
-          pdfUrl: url,
-          pdfFileName: fileName,
-          status: 'generated',
-          createdBy: tenantId,
-        });
+        const now = new Date().toISOString();
+        const { data, error } = await supabase
+          .from('cda_documents')
+          .insert({
+            tenant_id: tenantId,
+            document_name: `${input.formData.propertyAddress} - ${input.formData.closingDate}`,
+            description: `CDA for ${input.formData.buyerName} / ${input.formData.sellerName}`,
+            closing_company: input.formData.titleCompany,
+            closing_officer: input.formData.closerName,
+            property_address: input.formData.propertyAddress,
+            sale_price: input.formData.salePrice,
+            closing_date: input.formData.closingDate,
+            total_commission_rate: input.formData.totalCommissionRate,
+            listing_side: input.formData.listingSide,
+            buying_side: input.formData.buyingSide,
+            referral_fee: input.formData.referralFee,
+            franchise_fee: input.formData.franchiseFee,
+            listing_agent_split: input.formData.listingAgentSplit,
+            buying_agent_split: input.formData.buyingAgentSplit,
+            agents_data: input.agents,
+            deductions: input.deductions,
+            disbursement_instructions: input.formData.disbursementInstructions,
+            pdf_url: url,
+            pdf_file_name: fileName,
+            status: 'generated',
+            created_by: ctx.user.id,
+            created_at: now,
+            updated_at: now,
+          })
+          .select('id')
+          .single();
+        if (error || !data) throw new Error(error?.message ?? 'Insert failed');
 
-        return { url, cdaId, fileName };
+        return { url, cdaId: data.id, fileName };
       } catch (error) {
         console.error('Error generating CDA PDF:', error);
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to generate CDA PDF' });
@@ -145,13 +176,17 @@ export const cdaBuilderRouter = router({
   getCDADocuments: protectedProcedure.query(async ({ ctx }) => {
     try {
       if (!ctx.user?.id) throw new TRPCError({ code: 'UNAUTHORIZED' });
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
-      
-      const tenantId = await getTenantIdFromUser(ctx.user.id);
-      
-      const documents = await db.select().from(cdaDocuments).where(eq(cdaDocuments.tenantId, tenantId)).orderBy((t) => t.createdAt).limit(100);
-      return documents;
+      const supabase = getSupabaseAdmin();
+
+      const { data, error } = await supabase
+        .from('cda_documents')
+        .select('*')
+        .eq('tenant_id', ctx.user.tenantId)
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (error) throw error;
+
+      return (data ?? []).map(toCdaDocument);
     } catch (error) {
       console.error('Error fetching CDA documents:', error);
       throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to fetch CDA documents' });
@@ -164,16 +199,19 @@ export const cdaBuilderRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         if (!ctx.user?.id) throw new TRPCError({ code: 'UNAUTHORIZED' });
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        const tenantId = await getTenantIdFromUser(ctx.user.id);
+        const supabase = getSupabaseAdmin();
 
-        const docs = await db.select().from(cdaDocuments).where(eq(cdaDocuments.id, input.id)).limit(1);
-        const doc = docs.find(d => d.tenantId === tenantId);
+        const { data: doc } = await supabase
+          .from('cda_documents')
+          .select('id')
+          .eq('id', input.id)
+          .eq('tenant_id', ctx.user.tenantId)
+          .maybeSingle();
         if (!doc) throw new TRPCError({ code: 'NOT_FOUND', message: 'Document not found' });
 
-        await db.delete(cdaDocuments).where(eq(cdaDocuments.id, input.id));
+        const { error } = await supabase.from('cda_documents').delete().eq('id', input.id);
+        if (error) throw error;
+
         return { success: true };
       } catch (error) {
         console.error('Error deleting CDA document:', error);
@@ -187,18 +225,17 @@ export const cdaBuilderRouter = router({
     .query(async ({ ctx, input }) => {
       try {
         if (!ctx.user?.id) throw new TRPCError({ code: 'UNAUTHORIZED' });
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        const tenantId = await getTenantIdFromUser(ctx.user.id);
+        const supabase = getSupabaseAdmin();
 
-        const docs = await db.select().from(cdaDocuments).where(eq(cdaDocuments.id, input.id)).limit(1);
-        const doc = docs.find(d => d.tenantId === tenantId);
-        if (!doc) throw new TRPCError({ code: 'NOT_FOUND', message: 'Document not found' });
+        const { data: doc } = await supabase
+          .from('cda_documents')
+          .select('pdf_url')
+          .eq('id', input.id)
+          .eq('tenant_id', ctx.user.tenantId)
+          .maybeSingle();
+        if (!doc || !doc.pdf_url) throw new TRPCError({ code: 'NOT_FOUND', message: 'Document not found' });
 
-        if (!doc.pdfUrl) throw new TRPCError({ code: 'NOT_FOUND', message: 'Document not found' });
-
-        return { pdfUrl: doc.pdfUrl };
+        return { pdfUrl: doc.pdf_url };
       } catch (error) {
         console.error('Error downloading CDA document:', error);
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to download CDA document' });

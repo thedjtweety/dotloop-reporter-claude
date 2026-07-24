@@ -1,131 +1,95 @@
-import { describe, expect, it, beforeEach } from "vitest";
+import 'dotenv/config';
+import { describe, expect, it, beforeAll, afterAll, beforeEach } from "vitest";
+import { randomUUID } from "node:crypto";
 import { appRouter } from "./routers";
 import type { TrpcContext } from "./_core/context";
-import { getDb } from "./db";
-import { uploads, transactions } from "../drizzle/schema";
-import { eq } from "drizzle-orm";
-
-type AuthenticatedUser = NonNullable<TrpcContext["user"]>;
-
-function createAuthContext(userId: number = 1): TrpcContext {
-  const user: AuthenticatedUser = {
-    id: userId,
-    openId: `test-user-${userId}`,
-    email: `test${userId}@example.com`,
-    name: `Test User ${userId}`,
-    loginMethod: "manus",
-    role: "user",
-    createdAt: new Date(),
-    updatedAt: new Date(),
-    lastSignedIn: new Date(),
-  };
-
-  return {
-    user,
-    req: {
-      protocol: "https",
-      headers: {},
-    } as TrpcContext["req"],
-    res: {} as TrpcContext["res"],
-  };
-}
+import { getSupabaseAdmin } from "./lib/supabase";
 
 describe("uploads router", () => {
-  beforeEach(async () => {
-    // Clean up test data before each test
-    const db = await getDb();
-    if (!db) throw new Error("Database not available");
+  const supabase = getSupabaseAdmin();
+  const tenant1Id = randomUUID();
+  const tenant2Id = randomUUID();
+  let user1: NonNullable<TrpcContext["user"]>;
+  let user2: NonNullable<TrpcContext["user"]>;
 
-    // Delete test transactions and uploads
-    await db.delete(transactions).where(eq(transactions.userId, 1));
-    await db.delete(uploads).where(eq(uploads.userId, 1));
+  function createAuthContext(user: NonNullable<TrpcContext["user"]>): TrpcContext {
+    return {
+      user,
+      req: { protocol: "https", headers: {} } as TrpcContext["req"],
+      res: {} as TrpcContext["res"],
+    };
+  }
+
+  beforeAll(async () => {
+    const now = new Date().toISOString();
+    await supabase.from('tenants').insert([
+      { id: tenant1Id, name: 'Uploads Test Tenant 1', plan: 'trial', created_at: now, updated_at: now },
+      { id: tenant2Id, name: 'Uploads Test Tenant 2', plan: 'trial', created_at: now, updated_at: now },
+    ]);
+
+    const { data: auth1 } = await supabase.auth.admin.createUser({ email: `uploads1-${tenant1Id}@test.local`, email_confirm: true });
+    const { data: auth2 } = await supabase.auth.admin.createUser({ email: `uploads2-${tenant2Id}@test.local`, email_confirm: true });
+    if (!auth1.user || !auth2.user) throw new Error('Failed to create test auth users');
+
+    user1 = { id: auth1.user.id, tenantId: tenant1Id, email: auth1.user.email!, role: 'admin', name: 'Uploads Test User 1' };
+    user2 = { id: auth2.user.id, tenantId: tenant2Id, email: auth2.user.email!, role: 'admin', name: 'Uploads Test User 2' };
+
+    await supabase.from('users').insert([
+      { id: user1.id, tenant_id: tenant1Id, email: user1.email, role: 'admin', created_at: now, updated_at: now },
+      { id: user2.id, tenant_id: tenant2Id, email: user2.email, role: 'admin', created_at: now, updated_at: now },
+    ]);
+  });
+
+  afterAll(async () => {
+    await supabase.from('loops').delete().in('tenant_id', [tenant1Id, tenant2Id]);
+    await supabase.from('uploads').delete().in('tenant_id', [tenant1Id, tenant2Id]);
+    await supabase.from('users').delete().in('tenant_id', [tenant1Id, tenant2Id]);
+    await supabase.from('tenants').delete().in('id', [tenant1Id, tenant2Id]);
+    await supabase.auth.admin.deleteUser(user1.id);
+    await supabase.auth.admin.deleteUser(user2.id);
+  });
+
+  beforeEach(async () => {
+    await supabase.from('loops').delete().in('tenant_id', [tenant1Id, tenant2Id]);
+    await supabase.from('uploads').delete().in('tenant_id', [tenant1Id, tenant2Id]);
   });
 
   it("creates an upload with transactions", async () => {
-    const ctx = createAuthContext(1);
-    const caller = appRouter.createCaller(ctx);
+    const caller = appRouter.createCaller(createAuthContext(user1));
 
     const sampleTransactions = [
-      {
-        loopId: "loop-123",
-        loopName: "123 Main St",
-        loopStatus: "Active",
-        price: 500000,
-        agents: "John Doe",
-        city: "Austin",
-        state: "TX",
-      },
-      {
-        loopId: "loop-456",
-        loopName: "456 Oak Ave",
-        loopStatus: "Closed",
-        price: 750000,
-        agents: "Jane Smith",
-        city: "Dallas",
-        state: "TX",
-      },
+      { loopId: "loop-123", loopName: "123 Main St", loopStatus: "Active", price: 500000, agents: "John Doe", city: "Austin", state: "TX" },
+      { loopId: "loop-456", loopName: "456 Oak Ave", loopStatus: "Closed", price: 750000, agents: "Jane Smith", city: "Dallas", state: "TX" },
     ];
 
-    const result = await caller.uploads.create({
-      fileName: "test-upload.csv",
-      transactions: sampleTransactions,
-    });
+    const result = await caller.uploads.create({ fileName: "test-upload.csv", transactions: sampleTransactions });
 
-    expect(result.uploadId).toBeTypeOf("number");
+    expect(result.uploadId).toBeTypeOf("string");
     expect(result.recordCount).toBe(2);
   });
 
-  it("retrieves all uploads for a user", async () => {
-    const ctx = createAuthContext(1);
-    const caller = appRouter.createCaller(ctx);
+  it("retrieves all uploads for a tenant", async () => {
+    const caller = appRouter.createCaller(createAuthContext(user1));
 
-    // Create two uploads
-    await caller.uploads.create({
-      fileName: "upload1.csv",
-      transactions: [
-        { loopId: "1", loopName: "Property 1", price: 100000 },
-      ],
-    });
+    await caller.uploads.create({ fileName: "upload1.csv", transactions: [{ loopId: "1", loopName: "Property 1", price: 100000 }] });
+    await caller.uploads.create({ fileName: "upload2.csv", transactions: [{ loopId: "2", loopName: "Property 2", price: 200000 }] });
 
-    await caller.uploads.create({
-      fileName: "upload2.csv",
-      transactions: [
-        { loopId: "2", loopName: "Property 2", price: 200000 },
-      ],
-    });
+    const uploadList = await caller.uploads.list();
 
-    const uploads = await caller.uploads.list();
-
-    expect(uploads).toHaveLength(2);
-    // Verify both uploads exist (order may vary)
-    const fileNames = uploads.map(u => u.fileName).sort();
+    expect(uploadList).toHaveLength(2);
+    const fileNames = uploadList.map((u: any) => u.file_name).sort();
     expect(fileNames).toEqual(["upload1.csv", "upload2.csv"]);
   });
 
   it("retrieves transactions for a specific upload", async () => {
-    const ctx = createAuthContext(1);
-    const caller = appRouter.createCaller(ctx);
+    const caller = appRouter.createCaller(createAuthContext(user1));
 
     const sampleTransactions = [
-      {
-        loopId: "loop-789",
-        loopName: "789 Pine St",
-        loopStatus: "Under Contract",
-        price: 600000,
-        agents: "Bob Johnson",
-        city: "Houston",
-        state: "TX",
-      },
+      { loopId: "loop-789", loopName: "789 Pine St", loopStatus: "Under Contract", price: 600000, agents: "Bob Johnson", city: "Houston", state: "TX" },
     ];
 
-    const createResult = await caller.uploads.create({
-      fileName: "test-transactions.csv",
-      transactions: sampleTransactions,
-    });
-
-    const retrievedTransactions = await caller.uploads.getTransactions({
-      uploadId: createResult.uploadId,
-    });
+    const createResult = await caller.uploads.create({ fileName: "test-transactions.csv", transactions: sampleTransactions });
+    const retrievedTransactions = await caller.uploads.getTransactions({ uploadId: createResult.uploadId });
 
     expect(retrievedTransactions).toHaveLength(1);
     expect(retrievedTransactions[0].loopId).toBe("loop-789");
@@ -134,65 +98,39 @@ describe("uploads router", () => {
   });
 
   it("deletes an upload and its transactions", async () => {
-    const ctx = createAuthContext(1);
-    const caller = appRouter.createCaller(ctx);
+    const caller = appRouter.createCaller(createAuthContext(user1));
 
-    const createResult = await caller.uploads.create({
-      fileName: "to-delete.csv",
-      transactions: [
-        { loopId: "delete-1", loopName: "Delete Property", price: 100000 },
-      ],
-    });
+    await caller.uploads.create({ fileName: "to-delete.csv", transactions: [{ loopId: "delete-1", loopName: "Delete Property", price: 100000 }] });
 
-    // Verify upload exists
     const uploadsBeforeDelete = await caller.uploads.list();
     expect(uploadsBeforeDelete).toHaveLength(1);
 
-    // Delete the upload
-    await caller.uploads.delete({ uploadId: createResult.uploadId });
+    await caller.uploads.delete({ uploadId: (uploadsBeforeDelete[0] as any).id });
 
-    // Verify upload is deleted
     const uploadsAfterDelete = await caller.uploads.list();
     expect(uploadsAfterDelete).toHaveLength(0);
   });
 
-  it("prevents accessing another user's uploads", async () => {
-    // Create upload as user 1
-    const ctx1 = createAuthContext(1);
-    const caller1 = appRouter.createCaller(ctx1);
-
+  it("prevents accessing another tenant's uploads", async () => {
+    const caller1 = appRouter.createCaller(createAuthContext(user1));
     const createResult = await caller1.uploads.create({
-      fileName: "user1-upload.csv",
-      transactions: [
-        { loopId: "user1-1", loopName: "User 1 Property", price: 100000 },
-      ],
+      fileName: "tenant1-upload.csv",
+      transactions: [{ loopId: "tenant1-1", loopName: "Tenant 1 Property", price: 100000 }],
     });
 
-    // Try to access as user 2
-    const ctx2 = createAuthContext(2);
-    const caller2 = appRouter.createCaller(ctx2);
-
-    // Should throw error when trying to access user 1's upload
+    const caller2 = appRouter.createCaller(createAuthContext(user2));
     await expect(
       caller2.uploads.getTransactions({ uploadId: createResult.uploadId })
     ).rejects.toThrow();
   });
 
   it("handles empty transaction arrays", async () => {
-    const ctx = createAuthContext(1);
-    const caller = appRouter.createCaller(ctx);
+    const caller = appRouter.createCaller(createAuthContext(user1));
 
-    const result = await caller.uploads.create({
-      fileName: "empty-upload.csv",
-      transactions: [],
-    });
-
+    const result = await caller.uploads.create({ fileName: "empty-upload.csv", transactions: [] });
     expect(result.recordCount).toBe(0);
 
-    const retrievedTransactions = await caller.uploads.getTransactions({
-      uploadId: result.uploadId,
-    });
-
+    const retrievedTransactions = await caller.uploads.getTransactions({ uploadId: result.uploadId });
     expect(retrievedTransactions).toHaveLength(0);
   });
 });

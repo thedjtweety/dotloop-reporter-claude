@@ -20,7 +20,7 @@ import toast from 'react-hot-toast';
 import { formatCurrency } from '@/lib/formatUtils';
 
 interface UploadWithMetadata {
-  id: number;
+  id: string;
   fileName: string;
   recordCount: number;
   uploadedAt: string;
@@ -31,11 +31,11 @@ interface UploadWithMetadata {
 }
 
 export default function UploadHistory() {
-  const [selectedUpload1, setSelectedUpload1] = useState<number | null>(null);
-  const [selectedUpload2, setSelectedUpload2] = useState<number | null>(null);
+  const [selectedUpload1, setSelectedUpload1] = useState<string | null>(null);
+  const [selectedUpload2, setSelectedUpload2] = useState<string | null>(null);
   const [showComparison, setShowComparison] = useState(false);
   const [showReuseDialog, setShowReuseDialog] = useState(false);
-  const [reuseUploadId, setReuseUploadId] = useState<number | null>(null);
+  const [reuseUploadId, setReuseUploadId] = useState<string | null>(null);
   const [comparisonResult, setComparisonResult] = useState<any>(null);
   const [isComparing, setIsComparing] = useState(false);
 
@@ -45,15 +45,15 @@ export default function UploadHistory() {
   // Compare uploads query
   const { refetch: compareUploads } = trpc.uploadHistory.compareUploads.useQuery(
     {
-      uploadId1: selectedUpload1 || 0,
-      uploadId2: selectedUpload2 || 0,
+      uploadId1: selectedUpload1 || '',
+      uploadId2: selectedUpload2 || '',
     },
     { enabled: false }
   );
 
   // Re-use upload query
   const { refetch: reuseUploadRefetch } = trpc.uploadHistory.reuseUpload.useQuery(
-    { uploadId: reuseUploadId || 0 },
+    { uploadId: reuseUploadId || '' },
     { enabled: false }
   );
 
@@ -80,7 +80,7 @@ export default function UploadHistory() {
     }
   };
 
-  const handleReuse = (uploadId: number) => {
+  const handleReuse = (uploadId: string) => {
     setReuseUploadId(uploadId);
     setShowReuseDialog(true);
   };
@@ -131,7 +131,7 @@ export default function UploadHistory() {
                 <label className="text-sm font-medium text-muted-foreground">Upload 1 (Older)</label>
                 <select
                   value={selectedUpload1 || ''}
-                  onChange={(e) => setSelectedUpload1(e.target.value ? parseInt(e.target.value) : null)}
+                  onChange={(e) => setSelectedUpload1(e.target.value || null)}
                   className="w-full mt-1 px-3 py-2 border border-border rounded-md bg-background text-foreground"
                 >
                   <option value="">Select an upload...</option>
@@ -146,7 +146,7 @@ export default function UploadHistory() {
                 <label className="text-sm font-medium text-muted-foreground">Upload 2 (Newer)</label>
                 <select
                   value={selectedUpload2 || ''}
-                  onChange={(e) => setSelectedUpload2(e.target.value ? parseInt(e.target.value) : null)}
+                  onChange={(e) => setSelectedUpload2(e.target.value || null)}
                   className="w-full mt-1 px-3 py-2 border border-border rounded-md bg-background text-foreground"
                 >
                   <option value="">Select an upload...</option>

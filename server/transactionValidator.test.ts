@@ -3,9 +3,8 @@ import { validateTransaction, validateTransactionBatch } from './transactionVali
 
 describe('Transaction Validator', () => {
   const validTransaction = {
-    tenantId: 1,
-    uploadId: 1,
-    userId: 1,
+    tenantId: '11111111-1111-1111-1111-111111111111',
+    uploadId: '22222222-2222-2222-2222-222222222222',
     loopId: '123456',
     loopViewUrl: 'https://www.dotloop.com/loop/123456/view',
     loopName: 'Test Property',
@@ -40,7 +39,6 @@ describe('Transaction Validator', () => {
     originalPrice: 525000,
     yearBuilt: 2000,
     lotSize: 5000,
-    subdivision: 'Test Subdivision',
   };
 
   describe('validateTransaction', () => {
@@ -63,13 +61,6 @@ describe('Transaction Validator', () => {
       const result = validateTransaction(invalid, 1);
       expect(result.valid).toBe(false);
       expect(result.error).toContain('uploadId');
-    });
-
-    it('should reject transaction with missing userId', () => {
-      const invalid = { ...validTransaction, userId: undefined };
-      const result = validateTransaction(invalid, 1);
-      expect(result.valid).toBe(false);
-      expect(result.error).toContain('userId');
     });
 
     it('should reject transaction with invalid numeric field', () => {

@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { getDb } from './db';
+import { getSupabaseAdmin } from './lib/supabase';
 
 interface HealthCheckResponse {
   status: 'healthy' | 'degraded' | 'unhealthy';
@@ -54,14 +54,10 @@ export async function healthCheck(req: Request, res: Response): Promise<void> {
   // Check database connectivity
   try {
     const dbStartTime = Date.now();
-    const db = await getDb();
-    if (!db) {
-      throw new Error('Database connection not available');
-    }
-    // Simple query to test database connection
-    await db.execute('SELECT 1');
+    const { error: dbError } = await getSupabaseAdmin().from('tenants').select('id', { head: true, count: 'exact' }).limit(1);
+    if (dbError) throw new Error(dbError.message);
     const dbResponseTime = Date.now() - dbStartTime;
-    
+
     healthResponse.checks.database = {
       status: 'up',
       responseTime: dbResponseTime,
@@ -112,12 +108,8 @@ export function livenessProbe(req: Request, res: Response): void {
  */
 export async function readinessProbe(req: Request, res: Response): Promise<void> {
   try {
-    const db = await getDb();
-    if (!db) {
-      throw new Error('Database connection not available');
-    }
-    // Check if database is accessible
-    await db.execute('SELECT 1');
+    const { error } = await getSupabaseAdmin().from('tenants').select('id', { head: true, count: 'exact' }).limit(1);
+    if (error) throw new Error(error.message);
     res.status(200).json({ status: 'ready', timestamp: new Date().toISOString() });
   } catch (error) {
     res.status(503).json({ 

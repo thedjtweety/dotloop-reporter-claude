@@ -1,7 +1,4 @@
-import type { InferInsertModel } from 'drizzle-orm';
-import { transactions } from '../drizzle/schema';
-
-type InsertTransaction = InferInsertModel<typeof transactions>;
+import type { InsertTransaction } from './uploadDb';
 
 /**
  * Validates and sanitizes transaction data before database insertion
@@ -10,14 +7,11 @@ type InsertTransaction = InferInsertModel<typeof transactions>;
 export function validateTransaction(transaction: any, rowIndex: number): { valid: boolean; data?: InsertTransaction; error?: string } {
   try {
     // Validate required fields
-    if (!transaction.tenantId || !Number.isInteger(transaction.tenantId)) {
+    if (!transaction.tenantId || typeof transaction.tenantId !== 'string') {
       return { valid: false, error: `Row ${rowIndex}: Missing or invalid tenantId` };
     }
-    if (!transaction.uploadId || !Number.isInteger(transaction.uploadId)) {
+    if (!transaction.uploadId || typeof transaction.uploadId !== 'string') {
       return { valid: false, error: `Row ${rowIndex}: Missing or invalid uploadId` };
-    }
-    if (!transaction.userId || !Number.isInteger(transaction.userId)) {
-      return { valid: false, error: `Row ${rowIndex}: Missing or invalid userId` };
     }
 
     // Sanitize numeric fields - ensure they are valid numbers
@@ -88,10 +82,8 @@ export function validateTransaction(transaction: any, rowIndex: number): { valid
       state: 50,
       county: 100,
       leadSource: 100,
-      createdBy: 255,
       referralSource: 255,
       complianceStatus: 100,
-      subdivision: 255,
     };
 
     for (const [field, maxLength] of Object.entries(textFields)) {
