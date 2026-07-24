@@ -141,6 +141,7 @@ function HomeContent() {
     showValidationReport, setShowValidationReport,
   } = useTransactionData();
   const { settings: appSettings } = useSettings();
+  const createUploadMutation = trpc.uploads.create.useMutation();
 
   const [location, setLocation] = useLocation();
   const { metricsOrder, isEditMode, isLoaded, reorderMetrics, resetToDefault, toggleEditMode } = useMetricsOrder();
@@ -683,6 +684,7 @@ function HomeContent() {
       fileSize: file.size,
       validationTimeMs: 0,
       parsingTimeMs: 0,
+      uploadTimeMs: 0,
       totalTimeMs: 0,
     };
     const overallStartTime = Date.now();
@@ -770,8 +772,43 @@ function HomeContent() {
         uploadProgress.completeStage('parsing', `Parsed ${records.length} records`);
       }
 
-      // Step 3: Complete - no database upload needed for MVP
-      if (shouldShowProgress) {
+      // Step 3: Persist to the database so the data survives a reload.
+      // Unauthenticated visitors get CSV analysis without an account (the
+      // /upload route is intentionally public) - skip persistence entirely
+      // for them rather than surfacing a 401 as if something went wrong.
+      if (isAuthenticated) {
+        if (shouldShowProgress) {
+          uploadProgress.startStage('upload', 'Saving to database...');
+        }
+
+        const uploadStartTime = Date.now();
+        try {
+          const result = await createUploadMutation.mutateAsync({
+            fileName: file.name,
+            transactions: records,
+            fileSize: file.size,
+            validationTimeMs: performanceMetrics.validationTimeMs,
+            parsingTimeMs: performanceMetrics.parsingTimeMs,
+            uploadTimeMs: Date.now() - uploadStartTime,
+          });
+          performanceMetrics.uploadTimeMs = Date.now() - uploadStartTime;
+          if (shouldShowProgress) {
+            uploadProgress.completeStage('upload', `Saved ${result.recordCount} records`);
+          }
+        } catch (uploadError) {
+          const message = uploadError instanceof Error ? uploadError.message : 'Unknown error';
+          console.error('Failed to save upload to database:', uploadError);
+          if (shouldShowProgress) {
+            uploadProgress.errorStage('upload', 'Save failed - showing unsaved results');
+          }
+          toast.error(
+            `Your report is ready below, but it couldn't be saved: ${message}. It won't be here after you reload the page.`,
+            { duration: 8000, position: 'top-center' }
+          );
+          // Don't return - the parse succeeded, so still show the in-memory
+          // report rather than throwing away a working result over a save failure.
+        }
+      } else if (shouldShowProgress) {
         uploadProgress.startStage('upload', 'Processing complete');
         uploadProgress.completeStage('upload', 'Ready to analyze');
       }
