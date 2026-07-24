@@ -1,70 +1,52 @@
-// Preconfigured storage helpers for Manus WebDev templates
-// Uses the Biz-provided storage proxy (Authorization: Bearer <token>)
+// Storage helpers backed by Supabase Storage.
+//
+// Buckets:
+//   cda-documents   — private. CDA PDFs are tenant-sensitive documents;
+//                     access is only ever through a freshly-minted signed
+//                     URL after a tenant-ownership check in cda-builder.ts,
+//                     never a stored/long-lived public URL.
+//   branding-logos  — public. Logos are displayed directly via <img src>
+//                     across the app; only the server (service role) can
+//                     write to it, so uploads still require a tenant check
+//                     in the calling procedure even though reads are public.
+//
+// relKey addressing: callers pass a single "bucket/path" string (unchanged
+// from the previous Forge-proxy implementation) and this module maps the
+// leading path segment to the actual Supabase bucket.
 
-import { ENV } from './_core/env';
+import { getSupabaseAdmin } from './lib/supabase';
 
-type StorageConfig = { baseUrl: string; apiKey: string };
+const BUCKET_PREFIXES: Record<string, string> = {
+  'cda-documents': 'cda-documents',
+  'branding': 'branding-logos',
+  'generated': 'branding-logos',
+};
 
-function getStorageConfig(): StorageConfig {
-  const baseUrl = ENV.forgeApiUrl;
-  const apiKey = ENV.forgeApiKey;
+const SIGNED_URL_EXPIRY_SECONDS = 60 * 60; // 1 hour
 
-  if (!baseUrl || !apiKey) {
-    throw new Error(
-      "Storage proxy credentials missing: set BUILT_IN_FORGE_API_URL and BUILT_IN_FORGE_API_KEY"
-    );
+function resolveBucketAndPath(relKey: string): { bucket: string; path: string; isPublic: boolean } {
+  const normalized = relKey.replace(/^\/+/, '');
+  const [prefix, ...rest] = normalized.split('/');
+  const bucket = BUCKET_PREFIXES[prefix];
+  if (!bucket) {
+    throw new Error(`Unknown storage prefix '${prefix}' in key '${relKey}' — add it to BUCKET_PREFIXES in server/storage.ts`);
   }
-
-  return { baseUrl: baseUrl.replace(/\/+$/, ""), apiKey };
+  return { bucket, path: rest.join('/') || prefix, isPublic: bucket === 'branding-logos' };
 }
 
-function buildUploadUrl(baseUrl: string, relKey: string): URL {
-  const url = new URL("v1/storage/upload", ensureTrailingSlash(baseUrl));
-  url.searchParams.set("path", normalizeKey(relKey));
-  return url;
-}
-
-async function buildDownloadUrl(
-  baseUrl: string,
-  relKey: string,
-  apiKey: string
-): Promise<string> {
-  const downloadApiUrl = new URL(
-    "v1/storage/downloadUrl",
-    ensureTrailingSlash(baseUrl)
-  );
-  downloadApiUrl.searchParams.set("path", normalizeKey(relKey));
-  const response = await fetch(downloadApiUrl, {
-    method: "GET",
-    headers: buildAuthHeaders(apiKey),
-  });
-  return (await response.json()).url;
-}
-
-function ensureTrailingSlash(value: string): string {
-  return value.endsWith("/") ? value : `${value}/`;
-}
-
-function normalizeKey(relKey: string): string {
-  return relKey.replace(/^\/+/, "");
-}
-
-function toFormData(
-  data: Buffer | Uint8Array | string,
-  contentType: string,
-  fileName: string
-): FormData {
-  const blob =
-    typeof data === "string"
-      ? new Blob([data], { type: contentType })
-      : new Blob([data as any], { type: contentType });
-  const form = new FormData();
-  form.append("file", blob, fileName || "file");
-  return form;
-}
-
-function buildAuthHeaders(apiKey: string): HeadersInit {
-  return { Authorization: `Bearer ${apiKey}` };
+async function accessUrl(bucket: string, path: string, isPublic: boolean): Promise<string> {
+  const supabase = getSupabaseAdmin();
+  if (isPublic) {
+    const { data } = supabase.storage.from(bucket).getPublicUrl(path);
+    return data.publicUrl;
+  }
+  const { data, error } = await supabase.storage
+    .from(bucket)
+    .createSignedUrl(path, SIGNED_URL_EXPIRY_SECONDS);
+  if (error || !data) {
+    throw new Error(`Failed to create signed URL: ${error?.message ?? 'unknown error'}`);
+  }
+  return data.signedUrl;
 }
 
 export async function storagePut(
@@ -72,31 +54,26 @@ export async function storagePut(
   data: Buffer | Uint8Array | string,
   contentType = "application/octet-stream"
 ): Promise<{ key: string; url: string }> {
-  const { baseUrl, apiKey } = getStorageConfig();
-  const key = normalizeKey(relKey);
-  const uploadUrl = buildUploadUrl(baseUrl, key);
-  const formData = toFormData(data, contentType, key.split("/").pop() ?? key);
-  const response = await fetch(uploadUrl, {
-    method: "POST",
-    headers: buildAuthHeaders(apiKey),
-    body: formData,
-  });
+  const { bucket, path, isPublic } = resolveBucketAndPath(relKey);
+  const supabase = getSupabaseAdmin();
+  const body = typeof data === 'string' ? Buffer.from(data) : Buffer.from(data);
 
-  if (!response.ok) {
-    const message = await response.text().catch(() => response.statusText);
-    throw new Error(
-      `Storage upload failed (${response.status} ${response.statusText}): ${message}`
-    );
+  const { error } = await supabase.storage.from(bucket).upload(path, body, {
+    contentType,
+    upsert: true,
+  });
+  if (error) {
+    throw new Error(`Storage upload failed (${bucket}/${path}): ${error.message}`);
   }
-  const url = (await response.json()).url;
-  return { key, url };
+
+  const url = await accessUrl(bucket, path, isPublic);
+  return { key: relKey, url };
 }
 
 export async function storageGet(relKey: string): Promise<{ key: string; url: string; }> {
-  const { baseUrl, apiKey } = getStorageConfig();
-  const key = normalizeKey(relKey);
+  const { bucket, path, isPublic } = resolveBucketAndPath(relKey);
   return {
-    key,
-    url: await buildDownloadUrl(baseUrl, key, apiKey),
+    key: relKey,
+    url: await accessUrl(bucket, path, isPublic),
   };
 }

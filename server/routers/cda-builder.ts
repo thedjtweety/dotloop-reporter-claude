@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { protectedProcedure, router } from '../_core/trpc';
-import { storagePut } from '../storage';
+import { storagePut, storageGet } from '../storage';
 import { TRPCError } from '@trpc/server';
 import { generateCdaPdf } from '../services/cda-pdf-generator';
 import { getSupabaseAdmin } from '../lib/supabase';
@@ -220,22 +220,26 @@ export const cdaBuilderRouter = router({
     }),
 
   // Download CDA document
+  // pdf_url is stored at generation time but the CDA bucket is private, so a
+  // stored URL is a short-lived signed URL that goes stale - always mint a
+  // fresh one here from the file name rather than trusting the stored value.
   downloadCDADocument: protectedProcedure
     .input(z.object({ id: z.string() }))
-    .query(async ({ ctx, input }) => {
+    .mutation(async ({ ctx, input }) => {
       try {
         if (!ctx.user?.id) throw new TRPCError({ code: 'UNAUTHORIZED' });
         const supabase = getSupabaseAdmin();
 
         const { data: doc } = await supabase
           .from('cda_documents')
-          .select('pdf_url')
+          .select('pdf_file_name')
           .eq('id', input.id)
           .eq('tenant_id', ctx.user.tenantId)
           .maybeSingle();
-        if (!doc || !doc.pdf_url) throw new TRPCError({ code: 'NOT_FOUND', message: 'Document not found' });
+        if (!doc || !doc.pdf_file_name) throw new TRPCError({ code: 'NOT_FOUND', message: 'Document not found' });
 
-        return { pdfUrl: doc.pdf_url };
+        const { url } = await storageGet(`cda-documents/${doc.pdf_file_name}`);
+        return { pdfUrl: url };
       } catch (error) {
         console.error('Error downloading CDA document:', error);
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to download CDA document' });

@@ -439,8 +439,9 @@ OAUTH_SERVER_URL=http://localhost:3001
 OWNER_NAME=Local Dev
 OWNER_OPEN_ID=local-dev-owner
 
-# Optional — leave blank to disable these features
-BUILT_IN_FORGE_API_URL=        # AI/Forge integration
+# Optional — leave blank to disable these AI features (NOT required for file
+# storage — CDA PDFs and branding logos use Supabase Storage, see below)
+BUILT_IN_FORGE_API_URL=        # AI/Forge integration: LLM, voice transcription, image generation
 BUILT_IN_FORGE_API_KEY=
 DOTLOOP_CLIENT_ID=             # Live Dotloop OAuth
 DOTLOOP_CLIENT_SECRET=
@@ -448,6 +449,19 @@ DOTLOOP_REDIRECT_URI=http://localhost:3001/api/dotloop/callback
 ```
 
 The app runs in "demo mode" without a database or OAuth configured — just leave those vars as the localhost defaults and click "Load Demo Data" in the UI.
+
+---
+
+## File Storage — Supabase Storage
+
+`server/storage.ts` (`storagePut`/`storageGet`) stores CDA PDFs and branding logos in Supabase Storage, using the same `SUPABASE_URL`/`SUPABASE_SERVICE_KEY` as the database — no separate credentials needed. Bucket resolution is by the leading path segment of the key passed to `storagePut`/`storageGet` (see `BUCKET_PREFIXES` in that file):
+
+| Bucket | Public | Used for | Access pattern |
+|---|---|---|---|
+| `cda-documents` | No | Generated CDA PDFs (`cda-builder.ts`) | Private — no anon read policy, so only a freshly-minted signed URL (1hr expiry, regenerated on every `downloadCDADocument` call from `cda_documents.pdf_file_name`) can fetch a file. A stored `pdf_url` is a point-in-time signed URL and goes stale — never trust it after the request that created it. |
+| `branding-logos` | Yes | Brokerage logo upload (`branding.ts`), and the unused `generated/` path in `imageGeneration.ts` | Public bucket — reads work via `getPublicUrl()` with no auth. Writes only ever happen server-side via the service-role client, gated by the tenant check already in the calling tRPC procedure. |
+
+Both buckets were created once via the Supabase Management API / JS client (`supabase.storage.createBucket(...)`) — they don't need to be recreated, this is just documenting how they were set up. If a fresh Supabase project ever needs this from scratch, recreate both buckets with the same `public`/`fileSizeLimit`/`allowedMimeTypes` settings found in `server/storage.ts`'s bucket usage.
 
 ---
 
