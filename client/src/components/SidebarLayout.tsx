@@ -87,7 +87,7 @@ const NAV_GROUPS: NavGroup[] = [
     title: 'Reports & Admin',
     items: [
       { label: 'Reports',      icon: BarChart3,   path: '/reporting' },
-      { label: 'Data Quality', icon: ShieldCheck, path: '/data-quality' },
+      { label: 'Data Validation', icon: ShieldCheck, path: '/data-validation' },
       { label: 'Audit Log',    icon: ClipboardList, path: '/audit-log' },
       { label: 'Admin',        icon: ShieldAlert, path: '/admin' },
     ],

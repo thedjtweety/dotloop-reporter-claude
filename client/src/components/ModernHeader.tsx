@@ -48,7 +48,7 @@ export default function ModernHeader({ dateRange, setDateRange, title = 'Dotloop
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setLocation('/uploads')}
+              onClick={() => setLocation('/upload-history')}
               className="hidden sm:flex items-center gap-2 text-foreground/70 hover:text-foreground"
             >
               <History className="w-4 h-4" />

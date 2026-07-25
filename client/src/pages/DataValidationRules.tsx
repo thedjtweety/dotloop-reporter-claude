@@ -219,7 +219,7 @@ export default function DataValidationRules() {
 
   function downloadReport() {
     const lines: string[] = [
-      `Data Quality Report — ${new Date().toLocaleDateString()}`,
+      `Data Validation Report — ${new Date().toLocaleDateString()}`,
       `Total Records: ${filteredRecords.length}`,
       `Overall Score: ${overallScore}%`,
       `Total Issues: ${totalIssues}`,
@@ -241,7 +241,7 @@ export default function DataValidationRules() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `data-quality-report-${new Date().toISOString().slice(0, 10)}.txt`;
+    a.download = `data-validation-report-${new Date().toISOString().slice(0, 10)}.txt`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -252,7 +252,7 @@ export default function DataValidationRules() {
       {/* Header */}
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-foreground">Data Quality</h1>
+          <h1 className="text-2xl font-bold text-foreground">Data Validation</h1>
           <p className="text-muted-foreground text-sm mt-0.5">
             Field completeness and validation issues across {filteredRecords.length} records.
           </p>

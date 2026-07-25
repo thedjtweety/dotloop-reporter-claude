@@ -121,7 +121,6 @@ export default function FieldMapper({ headers, initialMapping = {}, samples = {}
   };
 
   const getMappedCount = () => Object.keys(mapping).length;
-  const getTotalFields = () => Object.values(FIELD_GROUPS).reduce((acc, g) => acc + g.fields.length, 0);
 
   return (
     <Card className="w-full max-w-4xl mx-auto shadow-lg border-border bg-card">
@@ -134,7 +133,7 @@ export default function FieldMapper({ headers, initialMapping = {}, samples = {}
             </CardDescription>
           </div>
           <div className="text-sm text-foreground bg-muted px-3 py-1 rounded-full">
-            {getMappedCount()} / {getTotalFields()} fields mapped
+            {getMappedCount()} of {headers.length} columns mapped
           </div>
         </div>
       </CardHeader>
