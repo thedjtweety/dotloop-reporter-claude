@@ -74,9 +74,18 @@ export default function BrandingSettingsForm() {
     setSuccess(false);
 
     try {
-      // Upload logo if selected
+      // Upload logo if selected — encode to base64 for tRPC serialization
       if (logoFile) {
-        await uploadLogoMutation.mutateAsync({ file: logoFile });
+        const base64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = e => {
+            const dataUrl = e.target?.result as string;
+            resolve(dataUrl.split(',')[1]);
+          };
+          reader.onerror = reject;
+          reader.readAsDataURL(logoFile);
+        });
+        await uploadLogoMutation.mutateAsync({ base64, mimeType: logoFile.type, originalName: logoFile.name });
       }
 
       // Update branding settings

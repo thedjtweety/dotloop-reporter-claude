@@ -16,6 +16,7 @@ export interface BrokerageSettings {
 
 export interface BrandingSettings {
   logoBase64: string;
+  logoUrl?: string;
   primaryColor: string;
   secondaryColor: string;
   accentColor: string;

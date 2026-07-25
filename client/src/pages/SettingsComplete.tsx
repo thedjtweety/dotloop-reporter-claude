@@ -236,19 +236,69 @@ function BrandingForm({ settings, update, showToast, onClose }: FormProps) {
   const [brok, setBrok] = useState(settings.brokerage);
   useEffect(() => { setLocal(settings.branding); setBrok(settings.brokerage); }, [settings.branding, settings.brokerage]);
 
+  const updateBrandingMutation = trpc.branding.updateBranding.useMutation();
+  const uploadLogoMutation = trpc.branding.uploadLogo.useMutation();
+
+  // Load branding from DB on mount and merge into local state
+  const { data: dbBranding } = trpc.branding.getBranding.useQuery(undefined, { staleTime: 60_000 });
+  useEffect(() => {
+    if (!dbBranding) return;
+    setLocal(prev => ({
+      ...prev,
+      tagline:         dbBranding.tagline         ?? prev.tagline,
+      primaryColor:   dbBranding.primaryColor    ?? prev.primaryColor,
+      secondaryColor: dbBranding.secondaryColor  ?? prev.secondaryColor,
+      accentColor:    dbBranding.accentColor     ?? prev.accentColor,
+    }));
+    if (dbBranding.brokerageName) {
+      setBrok(prev => ({ ...prev, name: dbBranding.brokerageName }));
+    }
+  }, [dbBranding]);
+
   function handleLogoUpload(e: ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
     if (!f) return;
     const reader = new FileReader();
-    reader.onload = ev => setLocal(prev => ({ ...prev, logoBase64: (ev.target?.result as string) || '' }));
+    reader.onload = ev => {
+      const dataUrl = ev.target?.result as string;
+      // Store preview locally
+      setLocal(prev => ({ ...prev, logoBase64: dataUrl }));
+      // Upload to Supabase Storage via tRPC
+      const base64 = dataUrl.split(',')[1];
+      uploadLogoMutation.mutate(
+        { base64, mimeType: f.type, originalName: f.name },
+        {
+          onSuccess: (res: { url: string }) => {
+            setLocal(prev => ({ ...prev, logoUrl: res.url }));
+            update('branding', { ...local, logoBase64: dataUrl, logoUrl: res.url });
+            showToast('Logo uploaded');
+          },
+          onError: () => showToast('Logo upload failed — stored locally only'),
+        }
+      );
+    };
     reader.readAsDataURL(f);
   }
 
   function handleSave() {
+    // Persist text/color fields to Supabase via tRPC
+    updateBrandingMutation.mutate(
+      {
+        brokerageName:   brok.name || 'My Brokerage',
+        tagline:         local.tagline,
+        primaryColor:   local.primaryColor,
+        secondaryColor: local.secondaryColor,
+        accentColor:    local.accentColor,
+      },
+      {
+        onSuccess: () => showToast('Branding settings saved'),
+        onError: () => showToast('Saved locally — DB sync failed'),
+      }
+    );
+    // Always update localStorage so the UI reflects changes immediately
     update('branding', local);
     update('brokerage', { ...settings.brokerage, ...brok });
     document.documentElement.style.setProperty('--primary', local.primaryColor);
-    showToast('Branding settings saved');
     setEditing(false);
   }
 

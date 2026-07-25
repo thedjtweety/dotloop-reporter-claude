@@ -87,11 +87,13 @@ export const brandingRouter = router({
       }
     }),
 
-  // Upload logo
+  // Upload logo — accepts base64-encoded file content so it survives tRPC serialization
   uploadLogo: protectedProcedure
     .input(
       z.object({
-        file: z.instanceof(File),
+        base64: z.string().min(1),
+        mimeType: z.string().min(1),
+        originalName: z.string().min(1),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -99,13 +101,14 @@ export const brandingRouter = router({
         if (!ctx.user?.id) throw new TRPCError({ code: 'UNAUTHORIZED' });
         const supabase = getSupabaseAdmin();
 
-        const buffer = await input.file.arrayBuffer();
-        const fileName = `branding-logo-${ctx.user.tenantId}-${Date.now()}.${input.file.name.split('.').pop()}`;
+        const ext = input.originalName.split('.').pop() ?? 'png';
+        const fileName = `branding-logo-${ctx.user.tenantId}-${Date.now()}.${ext}`;
+        const buffer = Buffer.from(input.base64, 'base64');
 
         const { url } = await storagePut(
           `branding/${fileName}`,
-          Buffer.from(buffer),
-          input.file.type
+          buffer,
+          input.mimeType
         );
 
         const { data: existing } = await supabase
