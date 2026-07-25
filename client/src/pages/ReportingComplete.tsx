@@ -7,26 +7,24 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Badge } from '@/components/ui/badge';
-import { Loader2, Download, FileText, Sheet, Clock, Mail, Trash2 } from 'lucide-react';
+import { Loader2, Download, FileText, Sheet, Clock } from 'lucide-react';
 import { toast } from 'sonner';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 
 export default function ReportingComplete() {
   const [selectedTemplate, setSelectedTemplate] = useState('commission');
   const [selectedFormat, setSelectedFormat] = useState('pdf');
   const [dateRange, setDateRange] = useState('30');
   const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
-  const [isScheduleDialogOpen, setIsScheduleDialogOpen] = useState(false);
-  const [scheduleName, setScheduleName] = useState('');
-  const [scheduleFrequency, setScheduleFrequency] = useState('weekly');
-  const [scheduleEmails, setScheduleEmails] = useState('');
 
   // Fetch reports
   const { data: reports, isLoading: reportsLoading, refetch: refetchReports } = trpc.reporting.getReports.useQuery();
   const { data: agents } = trpc.reporting.getAgents.useQuery();
-  const { data: schedules, refetch: refetchSchedules } = trpc.reporting.getSchedules.useQuery();
 
   // Generate report mutation
   const generateReportMutation = trpc.reporting.generateReport.useMutation({
@@ -53,51 +51,11 @@ export default function ReportingComplete() {
     },
   });
 
-  // Schedule report mutation
-  const scheduleReportMutation = trpc.reporting.scheduleReport.useMutation({
-    onSuccess: () => {
-      toast.success('Report scheduled successfully');
-      setIsScheduleDialogOpen(false);
-      setScheduleName('');
-      setScheduleFrequency('weekly');
-      setScheduleEmails('');
-      refetchSchedules();
-    },
-    onError: (error) => {
-      toast.error(error.message || 'Failed to schedule report');
-    },
-  });
-
-  // Delete schedule mutation
-  const deleteScheduleMutation = trpc.reporting.deleteSchedule.useMutation({
-    onSuccess: () => {
-      toast.success('Schedule deleted');
-      refetchSchedules();
-    },
-    onError: (error) => {
-      toast.error(error.message || 'Failed to delete schedule');
-    },
-  });
-
   const handleGenerateReport = () => {
     generateReportMutation.mutate({
       template: selectedTemplate as any,
       format: selectedFormat as any,
       dateRange: parseInt(dateRange),
-      agentIds: selectedAgents.length > 0 ? selectedAgents : undefined,
-    });
-  };
-
-  const handleScheduleReport = () => {
-    if (!scheduleName || !scheduleEmails) {
-      toast.error('Please fill in all fields');
-      return;
-    }
-    scheduleReportMutation.mutate({
-      name: scheduleName,
-      template: selectedTemplate as any,
-      frequency: scheduleFrequency as any,
-      emails: scheduleEmails.split(',').map(e => e.trim()),
       agentIds: selectedAgents.length > 0 ? selectedAgents : undefined,
     });
   };
@@ -217,66 +175,19 @@ export default function ReportingComplete() {
                   )}
                 </Button>
 
-                <Dialog open={isScheduleDialogOpen} onOpenChange={setIsScheduleDialogOpen}>
-                  <DialogTrigger asChild>
-                    <Button variant="outline">
-                      <Clock className="w-4 h-4 mr-2" />
-                      Schedule Report
-                    </Button>
-                  </DialogTrigger>
-                  <DialogContent>
-                    <DialogHeader>
-                      <DialogTitle>Schedule Report</DialogTitle>
-                      <DialogDescription>Set up automatic report generation and delivery</DialogDescription>
-                    </DialogHeader>
-                    <div className="space-y-4">
-                      <div>
-                        <label className="block text-sm font-medium mb-2">Schedule Name</label>
-                        <Input
-                          placeholder="Weekly Commission Report"
-                          value={scheduleName}
-                          onChange={(e) => setScheduleName(e.target.value)}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-sm font-medium mb-2">Frequency</label>
-                        <Select value={scheduleFrequency} onValueChange={setScheduleFrequency}>
-                          <SelectTrigger>
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="daily">Daily</SelectItem>
-                            <SelectItem value="weekly">Weekly</SelectItem>
-                            <SelectItem value="monthly">Monthly</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div>
-                        <label className="block text-sm font-medium mb-2">Email Recipients</label>
-                        <Input
-                          placeholder="email1@example.com, email2@example.com"
-                          value={scheduleEmails}
-                          onChange={(e) => setScheduleEmails(e.target.value)}
-                        />
-                      </div>
-                      <div className="flex gap-2 justify-end">
-                        <Button variant="outline" onClick={() => setIsScheduleDialogOpen(false)}>
-                          Cancel
-                        </Button>
-                        <Button onClick={handleScheduleReport} disabled={scheduleReportMutation.isPending}>
-                          {scheduleReportMutation.isPending ? (
-                            <>
-                              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                              Scheduling...
-                            </>
-                          ) : (
-                            'Schedule'
-                          )}
-                        </Button>
-                      </div>
-                    </div>
-                  </DialogContent>
-                </Dialog>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span tabIndex={0}>
+                      <Button variant="outline" disabled>
+                        <Clock className="w-4 h-4 mr-2" />
+                        Schedule Report
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    Coming soon — scheduled/recurring reports aren't available yet.
+                  </TooltipContent>
+                </Tooltip>
               </div>
             </CardContent>
           </Card>
@@ -290,46 +201,13 @@ export default function ReportingComplete() {
               <CardDescription>Manage your automated report schedules</CardDescription>
             </CardHeader>
             <CardContent>
-              {schedules && schedules.length > 0 ? (
-                <div className="overflow-x-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Name</TableHead>
-                        <TableHead>Frequency</TableHead>
-                        <TableHead>Recipients</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead>Actions</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {schedules.map((schedule: any) => (
-                        <TableRow key={schedule.id}>
-                          <TableCell className="font-medium">{schedule.name}</TableCell>
-                          <TableCell className="capitalize">{schedule.frequency}</TableCell>
-                          <TableCell>{schedule.emails.length} recipient(s)</TableCell>
-                          <TableCell>
-                            <Badge variant={schedule.isActive ? 'default' : 'secondary'}>
-                              {schedule.isActive ? 'Active' : 'Inactive'}
-                            </Badge>
-                          </TableCell>
-                          <TableCell>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => deleteScheduleMutation.mutate({ scheduleId: schedule.id })}
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              ) : (
-                <p className="text-center text-foreground/70 py-8">No scheduled reports yet</p>
-              )}
+              <div className="text-center py-8 space-y-2">
+                <Clock className="w-8 h-8 mx-auto text-foreground/40" />
+                <p className="font-medium">Coming soon</p>
+                <p className="text-sm text-foreground/70 max-w-sm mx-auto">
+                  Scheduled, recurring emailed reports aren't built yet — check back in a future update.
+                </p>
+              </div>
             </CardContent>
           </Card>
         </TabsContent>

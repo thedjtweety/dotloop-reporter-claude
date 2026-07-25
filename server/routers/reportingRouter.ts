@@ -257,11 +257,20 @@ export const reportingRouter = router({
   }),
 
   /**
-   * Priority 4.4: Schedule Recurring Report
+   * Scheduled/recurring emailed reports — deliberately NOT implemented.
    *
-   * Not persisted anywhere — this was already a stub before this migration
-   * (no schema.ts table backed it either; see the file-level note above for
-   * why building real persistence here is out of scope for this session).
+   * This used to return `success: true` and log an audit event without
+   * persisting anything anywhere (no table backed it, before or after the
+   * Postgres migration) - a broker could fill out the form, see "scheduled
+   * successfully," and believe a recurring email was now going out. Nothing
+   * was ever stored and nothing would ever run.
+   *
+   * Building this for real needs a `schedules` table AND two subsystems that
+   * don't exist anywhere in this codebase: a recurring job runner and an
+   * email-sending pipeline (no SMTP client, no nodemailer, nothing). That's
+   * a deliberate, scoped-out decision (see commission/reporting audit) - not
+   * something to half-build here. This procedure now fails honestly instead
+   * of lying, so the frontend's existing onError handler surfaces the truth.
    */
   scheduleReport: protectedProcedure
     .input(
@@ -278,40 +287,10 @@ export const reportingRouter = router({
         }),
       })
     )
-    .mutation(async ({ ctx, input }) => {
-      try {
-        const scheduledReport = {
-          id: `schedule_${Date.now()}`,
-          tenantId: ctx.user.tenantId,
-          name: input.name,
-          frequency: input.frequency,
-          dayOfWeek: input.dayOfWeek,
-          dayOfMonth: input.dayOfMonth,
-          recipients: input.recipients,
-          reportConfig: input.reportConfig,
-          isActive: true,
-          createdAt: new Date(),
-        };
-
-        await logAuditEvent({
-          tenantId: ctx.user.tenantId,
-          adminId: ctx.user.id,
-          adminName: ctx.user.email || 'Unknown',
-          action: 'user_created',
-          targetType: 'system',
-          targetName: `Scheduled Report: ${input.name}`,
-          details: `Created ${input.frequency} scheduled report to ${input.recipients.join(', ')}`,
-        });
-
-        return {
-          success: true,
-          scheduleId: scheduledReport.id,
-          message: `Report scheduled to run ${input.frequency}`,
-        };
-      } catch (error) {
-        console.error('Schedule report error:', error);
-        if (error instanceof TRPCError) throw error;
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to schedule report' });
-      }
+    .mutation(async () => {
+      throw new TRPCError({
+        code: 'NOT_IMPLEMENTED',
+        message: "Scheduled reports aren't available yet - check back in a future update.",
+      });
     }),
 });
