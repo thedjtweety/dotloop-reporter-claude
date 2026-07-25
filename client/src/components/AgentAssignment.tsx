@@ -45,15 +45,20 @@ export default function AgentAssignment({ records, highlightAgent, onAssignmentC
   
   // Get the recalculation mutation
   const recalculateMutation = trpc.commissionRecalculation.recalculateForAgent.useMutation();
-  
-  // Fetch plans and teams from database
+  const assignAgentMutation = trpc.commission.assignAgent.useMutation();
+  const unassignAgentMutation = trpc.commission.unassignAgent.useMutation();
+
+  // Fetch plans, teams, and existing assignments from database
   const { data: dbPlans, isLoading: plansLoading, error: plansError } = trpc.commission.getPlans.useQuery(undefined, {
     retry: 1,
   });
   const { data: dbTeams, isLoading: teamsLoading, error: teamsError } = trpc.commission.getTeams.useQuery(undefined, {
     retry: 1,
   });
-  
+  const { data: dbAssignments, error: assignmentsError, refetch: refetchAssignments } = trpc.commission.getAssignments.useQuery(undefined, {
+    retry: 1,
+  });
+
   // Log errors for debugging
   useEffect(() => {
     if (plansError) {
@@ -62,7 +67,10 @@ export default function AgentAssignment({ records, highlightAgent, onAssignmentC
     if (teamsError) {
       console.error('[AgentAssignment] Error fetching teams:', teamsError);
     }
-  }, [plansError, teamsError]);
+    if (assignmentsError) {
+      console.error('[AgentAssignment] Error fetching assignments:', assignmentsError);
+    }
+  }, [plansError, teamsError, assignmentsError]);
 
   useEffect(() => {
     // Use database plans
@@ -77,6 +85,14 @@ export default function AgentAssignment({ records, highlightAgent, onAssignmentC
       setTeams(dbTeams);
     }
   }, [dbTeams]);
+
+  useEffect(() => {
+    // Use database assignments — this is the persisted source of truth for
+    // which plan/team each agent is on, not just in-session local edits.
+    if (dbAssignments) {
+      setAssignments(dbAssignments);
+    }
+  }, [dbAssignments]);
 
   useEffect(() => {
     // Extract unique agents from records
@@ -105,51 +121,36 @@ export default function AgentAssignment({ records, highlightAgent, onAssignmentC
   }, [highlightAgent]);
 
   const handleAssignPlan = async (agentName: string, planId: string) => {
-    const existing = assignments.find(a => a.agentName === agentName);
-    const newAssignments = assignments.filter(a => a.agentName !== agentName);
-    
-    if (planId !== 'none') {
-      newAssignments.push({
-        id: existing?.id || Math.random().toString(36).substr(2, 9),
-        agentName,
-        planId,
-        teamId: existing?.teamId, // Preserve team
-        startDate: existing?.startDate || new Date().toISOString().split('T')[0]
-      });
-    } else if (existing?.teamId) {
-       // Keep assignment if team exists but plan removed? No, require plan for now.
-       // Actually, let's allow partial assignment.
-       newAssignments.push({
-         id: existing.id,
-         agentName,
-         planId: 'none',
-         teamId: existing.teamId
-       });
-    }
-    setAssignments(newAssignments);
-    saveAgentAssignments(newAssignments);
-    
-    // Trigger real-time commission recalculation
-    if (planId !== 'none') {
-      setRecalculatingAgent(agentName);
-      try {
-        const result = await recalculateMutation.mutateAsync({
-          agentName,
-        });
-        
-        if (result.success) {
-          toast.success(`✓ Commission recalculated for ${agentName}: ${result.transactionCount} transactions, $${(result.totalCommission / 100).toFixed(2)} total`);
-        } else {
-          toast.error(result.error || 'Failed to recalculate commissions');
-        }
-      } catch (error) {
-        console.error('Recalculation error:', error);
-        toast.error('Failed to recalculate commissions');
-      } finally {
-        setRecalculatingAgent(null);
+    setRecalculatingAgent(agentName);
+    try {
+      if (planId !== 'none') {
+        await assignAgentMutation.mutateAsync({ agentName, planId });
+      } else {
+        await unassignAgentMutation.mutateAsync({ agentName });
       }
+      await refetchAssignments();
+
+      // Trigger real-time commission recalculation now that the assignment
+      // is actually persisted (previously this ran against whatever stale
+      // assignment was already in the database, since the plan change
+      // itself was never saved).
+      if (planId !== 'none') {
+        const result = await recalculateMutation.mutateAsync({ agentName });
+        if (result.success) {
+          toast.success(`✓ Assigned and recalculated for ${agentName}: ${result.transactionCount} transactions, $${result.totalCommission.toFixed(2)} total`);
+        } else {
+          toast.error(result.error || 'Assigned, but failed to recalculate commissions');
+        }
+      } else {
+        toast.success(`Removed plan assignment for ${agentName}`);
+      }
+    } catch (error) {
+      console.error('Assign plan error:', error);
+      toast.error(error instanceof Error ? error.message : 'Failed to assign plan');
+    } finally {
+      setRecalculatingAgent(null);
     }
-    
+
     // Dispatch custom event to notify other components (like leaderboard) of the change
     window.dispatchEvent(new CustomEvent('commission-assignment-updated'));
     onAssignmentChange?.();
@@ -198,7 +199,8 @@ export default function AgentAssignment({ records, highlightAgent, onAssignmentC
       });
     }
     setAssignments(newAssignments);
-    saveAgentAssignments(newAssignments);
+    // TODO(Phase 3 backlog): anniversary_date has no column on
+    // agent_assignments yet, so this is local-state-only for now.
     // Dispatch custom event to notify other components of the change
     window.dispatchEvent(new CustomEvent('commission-assignment-updated'));
   };

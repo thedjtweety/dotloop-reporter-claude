@@ -1,17 +1,17 @@
 /**
- * Commission Management Router - Phase 3: Commission Management (3.1-3.4)
+ * Commission Management Router
  * Handles commission plans, agent assignments, calculations, and audit trails
  *
- * NOTE: the live commission-management UI components (CommissionPlansManager,
- * BulkPlanAssignment, CommissionCalculator, AgentLeaderboardWithExport — all
- * @ts-nocheck) actually call trpc.commission.getTeams/getAssignments/
- * saveAssignments/savePlan/deletePlan/calculate, none of which this router
- * has ever exported — that mismatch predates this migration and is a
- * separate, substantial product gap, not something introduced or fixed
- * here. This migration only carries forward the 5 procedures that already
- * existed (createPlan, getPlans, assignAgent, calculateCommission,
- * getCommissionAudit) onto the new commission_plans/agent_assignments
- * tables and the live loops table.
+ * commission_plans/agent_assignments already have every column the frontend
+ * needs (cap_amount, post_cap_split, royalty_percentage, royalty_cap,
+ * deductions, team_id — confirmed by direct probe during the commission/
+ * reporting mismatch audit). The gap was never the schema, it was that
+ * getPlans returned raw snake_case DB rows instead of the camelCase shape
+ * CommissionPlan expects, and several frontend calls (savePlan, deletePlan,
+ * getAssignments) had no matching procedure at all. toPlanDTO/toAssignmentDTO
+ * below are the camelCase mapping layer; savePlan is createPlan's insert
+ * logic extended into a real upsert (createPlan is kept for API
+ * completeness but savePlan is what the UI actually calls).
  */
 
 import { z } from 'zod';
@@ -19,6 +19,23 @@ import { protectedProcedure, router } from '../_core/trpc';
 import { TRPCError } from '@trpc/server';
 import { getSupabaseAdmin } from '../lib/supabase';
 import { logAuditEvent } from '../lib/audit-logger';
+
+function toPlanDTO(row: any) {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description ?? '',
+    type: row.type,
+    splitPercentage: row.split_percentage != null ? Number(row.split_percentage) : 0,
+    capAmount: row.cap_amount != null ? Number(row.cap_amount) : 0,
+    postCapSplit: row.post_cap_split != null ? Number(row.post_cap_split) : 100,
+    royaltyPercentage: row.royalty_percentage != null ? Number(row.royalty_percentage) : 0,
+    royaltyCap: row.royalty_cap != null ? Number(row.royalty_cap) : 0,
+    deductions: row.deductions ?? [],
+    tiers: row.tiers ?? [],
+    useSliding: Boolean(row.use_sliding),
+  };
+}
 
 export const commissionManagementRouter = router({
   /**
@@ -103,14 +120,181 @@ export const commissionManagementRouter = router({
         .eq('tenant_id', ctx.user.tenantId);
       if (error) throw new Error(error.message);
 
-      return (data ?? []).map((plan) => ({
-        ...plan,
-        tiers: plan.tiers ?? [],
-      }));
+      return (data ?? []).map(toPlanDTO);
     } catch (error) {
       console.error('Get plans error:', error);
       if (error instanceof TRPCError) throw error;
       throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to fetch commission plans' });
+    }
+  }),
+
+  /**
+   * savePlan — upsert. This is what CommissionPlansManager.tsx actually
+   * calls; createPlan above is kept for API completeness but was never
+   * wired to any UI. Accepts the full camelCase CommissionPlan shape and
+   * maps it onto commission_plans' existing columns (all already present —
+   * no schema change needed).
+   */
+  savePlan: protectedProcedure
+    .input(
+      z.object({
+        id: z.string().optional(),
+        name: z.string().min(1),
+        splitPercentage: z.number().min(0).max(100),
+        capAmount: z.number().min(0).optional(),
+        postCapSplit: z.number().min(0).max(100).optional(),
+        royaltyPercentage: z.number().min(0).max(100).optional(),
+        royaltyCap: z.number().min(0).optional(),
+        deductions: z.array(z.any()).optional(),
+        tiers: z.array(z.any()).optional(),
+        useSliding: z.boolean().optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      try {
+        const supabase = getSupabaseAdmin();
+        const now = new Date().toISOString();
+
+        const row = {
+          tenant_id: ctx.user.tenantId,
+          name: input.name,
+          type: input.useSliding ? 'tiered' : 'flat',
+          split_percentage: input.splitPercentage,
+          cap_amount: input.capAmount ?? 0,
+          post_cap_split: input.postCapSplit ?? 100,
+          royalty_percentage: input.royaltyPercentage ?? 0,
+          royalty_cap: input.royaltyCap ?? 0,
+          deductions: input.deductions ?? [],
+          tiers: input.tiers ?? [],
+          use_sliding: input.useSliding ?? false,
+          updated_at: now,
+        };
+
+        if (input.id) {
+          const { data: existing } = await supabase
+            .from('commission_plans')
+            .select('id')
+            .eq('id', input.id)
+            .eq('tenant_id', ctx.user.tenantId)
+            .maybeSingle();
+          if (!existing) throw new TRPCError({ code: 'NOT_FOUND', message: 'Commission plan not found' });
+
+          const { data, error } = await supabase
+            .from('commission_plans')
+            .update(row)
+            .eq('id', input.id)
+            .eq('tenant_id', ctx.user.tenantId)
+            .select('*')
+            .single();
+          if (error || !data) throw new Error(error?.message ?? 'Update failed');
+
+          await logAuditEvent({
+            tenantId: ctx.user.tenantId,
+            adminId: ctx.user.id,
+            adminName: ctx.user.email || 'Unknown',
+            action: 'user_created',
+            targetType: 'system',
+            targetName: `Commission Plan: ${input.name}`,
+            details: 'Updated commission plan',
+          });
+
+          return toPlanDTO(data);
+        }
+
+        const { data, error } = await supabase
+          .from('commission_plans')
+          .insert({ ...row, description: '', created_at: now })
+          .select('*')
+          .single();
+        if (error || !data) throw new Error(error?.message ?? 'Insert failed');
+
+        await logAuditEvent({
+          tenantId: ctx.user.tenantId,
+          adminId: ctx.user.id,
+          adminName: ctx.user.email || 'Unknown',
+          action: 'user_created',
+          targetType: 'system',
+          targetName: `Commission Plan: ${input.name}`,
+          details: `Created new commission plan with split ${input.splitPercentage}%`,
+        });
+
+        return toPlanDTO(data);
+      } catch (error) {
+        console.error('Save plan error:', error);
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to save commission plan' });
+      }
+    }),
+
+  /**
+   * deletePlan — tenant-scoped delete. Frontend calls this with the plan id
+   * as a bare string (deletePlanMutation.mutateAsync(id)), not an object.
+   */
+  deletePlan: protectedProcedure
+    .input(z.string())
+    .mutation(async ({ ctx, input }) => {
+      try {
+        const supabase = getSupabaseAdmin();
+
+        const { data: existing } = await supabase
+          .from('commission_plans')
+          .select('id, name')
+          .eq('id', input)
+          .eq('tenant_id', ctx.user.tenantId)
+          .maybeSingle();
+        if (!existing) throw new TRPCError({ code: 'NOT_FOUND', message: 'Commission plan not found' });
+
+        const { error } = await supabase
+          .from('commission_plans')
+          .delete()
+          .eq('id', input)
+          .eq('tenant_id', ctx.user.tenantId);
+        if (error) throw new Error(error.message);
+
+        await logAuditEvent({
+          tenantId: ctx.user.tenantId,
+          adminId: ctx.user.id,
+          adminName: ctx.user.email || 'Unknown',
+          action: 'user_created',
+          targetType: 'system',
+          targetName: `Commission Plan: ${existing.name}`,
+          details: 'Deleted commission plan',
+        });
+
+        return { success: true };
+      } catch (error) {
+        console.error('Delete plan error:', error);
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to delete commission plan' });
+      }
+    }),
+
+  /**
+   * getAssignments — read agent_assignments joined to commission_plans for
+   * the plan name. agent_assignments already exists and is already
+   * populated correctly by assignAgent; this was simply never built.
+   */
+  getAssignments: protectedProcedure.query(async ({ ctx }) => {
+    try {
+      const supabase = getSupabaseAdmin();
+      const { data, error } = await supabase
+        .from('agent_assignments')
+        .select('id, agent_name, plan_id, team_id, created_at, commission_plans(name)')
+        .eq('tenant_id', ctx.user.tenantId);
+      if (error) throw new Error(error.message);
+
+      return (data ?? []).map((row: any) => ({
+        id: row.id,
+        agentName: row.agent_name,
+        planId: row.plan_id ?? undefined,
+        planName: row.commission_plans?.name ?? undefined,
+        teamId: row.team_id ?? undefined,
+        startDate: row.created_at ? String(row.created_at).slice(0, 10) : undefined,
+      }));
+    } catch (error) {
+      console.error('Get assignments error:', error);
+      if (error instanceof TRPCError) throw error;
+      throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to fetch agent assignments' });
     }
   }),
 
@@ -189,6 +373,31 @@ export const commissionManagementRouter = router({
         console.error('Assign agent error:', error);
         if (error instanceof TRPCError) throw error;
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to assign agent' });
+      }
+    }),
+
+  /**
+   * unassignAgent — the "No Plan Assigned" option in the UI needs a real
+   * way to persist "this agent has no plan," which assignAgent (planId is
+   * required) can't express.
+   */
+  unassignAgent: protectedProcedure
+    .input(z.object({ agentName: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      try {
+        const supabase = getSupabaseAdmin();
+        const { error } = await supabase
+          .from('agent_assignments')
+          .delete()
+          .eq('tenant_id', ctx.user.tenantId)
+          .eq('agent_name', input.agentName);
+        if (error) throw new Error(error.message);
+
+        return { success: true };
+      } catch (error) {
+        console.error('Unassign agent error:', error);
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to unassign agent' });
       }
     }),
 

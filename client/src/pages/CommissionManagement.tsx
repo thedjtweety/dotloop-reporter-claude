@@ -11,6 +11,7 @@ import { useTransactionData } from '@/contexts/TransactionDataContext';
 import AgentAssignment from '@/components/AgentAssignment';
 import CommissionAuditReport from '@/components/CommissionAuditReport';
 import CommissionCalculator from '@/components/CommissionCalculator';
+import CommissionPlansManager from '@/components/CommissionPlansManager';
 import { formatCurrency } from '@/lib/formatUtils';
 import { TxDrillModal, DrillTarget } from '@/components/TxDrillModal';
 import { AgentDetailModal } from '@/components/AgentDetailModal';
@@ -193,71 +194,6 @@ function WhatIfCalculator({ plans }: { plans: CommissionPlan[] }) {
   );
 }
 
-// ─── Plan card ────────────────────────────────────────────────────────────────
-
-function PlanCard({ plan, onEdit, onCopy, onDelete }: {
-  plan: CommissionPlan;
-  onEdit: (p: CommissionPlan) => void;
-  onCopy: (p: CommissionPlan) => void;
-  onDelete: (id: string) => void;
-}) {
-  return (
-    <div className="bg-background border border-border rounded-xl p-5 flex flex-col gap-3 hover:border-opacity-80 transition-all">
-      {/* Top row */}
-      <div className="flex items-start justify-between">
-        <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="text-foreground font-semibold text-base">{plan.name}</span>
-            <span
-              className="px-2 py-0.5 rounded-full text-[10px] font-semibold"
-              style={{ background: plan.color + '20', color: plan.color }}
-            >
-              {plan.badge}
-            </span>
-          </div>
-          <p className="text-muted-foreground text-xs">{plan.description}</p>
-        </div>
-        <div className="flex gap-1 shrink-0 ml-3">
-          <button onClick={() => onEdit(plan)} className="p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground">
-            <Edit2 className="w-3.5 h-3.5" />
-          </button>
-          <button onClick={() => onCopy(plan)} className="p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground">
-            <Copy className="w-3.5 h-3.5" />
-          </button>
-          <button onClick={() => onDelete(plan.id)} className="p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-red-400">
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Split visual */}
-      <div>
-        <div className="flex justify-between text-xs mb-1">
-          <span className="text-muted-foreground">Agent {plan.agentSplit}%</span>
-          <span className="text-muted-foreground">Brokerage {plan.brokerageSplit}%</span>
-        </div>
-        <div className="flex h-2.5 rounded-full overflow-hidden">
-          <div className="h-full rounded-l-full transition-all" style={{ width: `${plan.agentSplit}%`, background: plan.color }} />
-          <div className="h-full rounded-r-full bg-border flex-1" />
-        </div>
-      </div>
-
-      {/* Cap */}
-      <div className="flex items-center justify-between text-sm">
-        <span className="text-muted-foreground">Annual Cap</span>
-        <span className="font-bold text-foreground tabular-nums">{formatCurrency(plan.cap)}</span>
-      </div>
-
-      {/* Perks */}
-      <div className="flex flex-wrap gap-1.5 mt-1">
-        {plan.perks.map(p => (
-          <span key={p} className="px-2 py-0.5 bg-secondary text-muted-foreground text-[10px] rounded-full">{p}</span>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 export default function CommissionManagement() {
@@ -272,13 +208,6 @@ export default function CommissionManagement() {
   const totalCompanyDollar = useMemo(() => filteredRecords.reduce((s, r) => s + (r.companyDollar || 0), 0), [filteredRecords]);
   const totalClosed = useMemo(() => filteredRecords.filter(r => r.loopStatus === 'Closed' || r.loopStatus === 'Sold').length, [filteredRecords]);
 
-  const handleDelete = (id: string) => setPlans(prev => prev.filter(p => p.id !== id));
-  const handleCopy = (plan: CommissionPlan) =>
-    setPlans(prev => [...prev, { ...plan, id: `${plan.id}-copy-${Date.now()}`, name: `${plan.name} (Copy)`, badge: 'Custom' }]);
-  const handleEdit = (_plan: CommissionPlan) => {
-    // In a full implementation this would open a dialog; for now, a toast-like no-op
-  };
-
   return (
     <div className="space-y-6 pb-8">
 
@@ -288,9 +217,6 @@ export default function CommissionManagement() {
           <h1 className="text-2xl font-bold text-foreground">Commission Management</h1>
           <p className="text-muted-foreground text-sm mt-0.5">Plans, assignments, calculations, and audits in one place.</p>
         </div>
-        <Button size="sm" className="bg-emerald-500 hover:bg-emerald-600 text-white gap-1.5">
-          <Plus className="w-4 h-4" /> New Plan
-        </Button>
       </div>
 
       {/* Net commission report banner */}
@@ -339,10 +265,8 @@ export default function CommissionManagement() {
 
         {/* Plans */}
         <TabsContent value="plans" className="mt-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-            {plans.map(plan => (
-              <PlanCard key={plan.id} plan={plan} onEdit={handleEdit} onCopy={handleCopy} onDelete={handleDelete} />
-            ))}
+          <div className="bg-background border border-border rounded-xl p-6">
+            <CommissionPlansManager />
           </div>
         </TabsContent>
 

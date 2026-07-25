@@ -17,7 +17,7 @@ import {
 } from '@/components/ui/tooltip';
 
 export default function ReportingComplete() {
-  const [selectedTemplate, setSelectedTemplate] = useState('commission');
+  const [selectedTemplate, setSelectedTemplate] = useState('commission_report');
   const [selectedFormat, setSelectedFormat] = useState('pdf');
   const [dateRange, setDateRange] = useState('30');
   const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
@@ -25,6 +25,7 @@ export default function ReportingComplete() {
   // Fetch reports
   const { data: reports, isLoading: reportsLoading, refetch: refetchReports } = trpc.reporting.getReports.useQuery();
   const { data: agents } = trpc.reporting.getAgents.useQuery();
+  const { data: reportTemplates } = trpc.reporting.getReportTemplates.useQuery();
 
   // Generate report mutation
   const generateReportMutation = trpc.reporting.generateReport.useMutation({
@@ -90,11 +91,9 @@ export default function ReportingComplete() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="commission">Commission Report</SelectItem>
-                    <SelectItem value="agent">Agent Performance</SelectItem>
-                    <SelectItem value="financial">Financial Summary</SelectItem>
-                    <SelectItem value="pipeline">Pipeline Analysis</SelectItem>
-                    <SelectItem value="custom">Custom Report</SelectItem>
+                    {(reportTemplates ?? []).map((t: any) => (
+                      <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>

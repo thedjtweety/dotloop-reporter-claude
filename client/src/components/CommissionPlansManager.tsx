@@ -12,6 +12,50 @@ import { trpc } from '@/lib/trpc';
 import toast from 'react-hot-toast';
 import FullScreenModal from '@/components/FullScreenModal';
 
+// Small inline "test this plan" preview — calls the real calculateCommission
+// procedure (built and working, but had no caller anywhere before this).
+function PlanPreview({ planId }: { planId: string }) {
+  const [price, setPrice] = useState(500000);
+  const [submittedPrice, setSubmittedPrice] = useState<number | null>(null);
+
+  const { data, isFetching, error } = trpc.commission.calculateCommission.useQuery(
+    { planId, price: submittedPrice ?? 0 },
+    { enabled: submittedPrice !== null }
+  );
+
+  return (
+    <div className="pt-3 border-t mt-2 space-y-2">
+      <p className="text-xs font-medium text-foreground">Preview a sale price</p>
+      <div className="flex gap-2">
+        <Input
+          type="number"
+          className="h-8 text-sm"
+          value={price}
+          onChange={(e) => setPrice(Number(e.target.value))}
+        />
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-8 text-xs shrink-0"
+          disabled={isFetching}
+          onClick={() => setSubmittedPrice(price)}
+        >
+          {isFetching ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Calculate'}
+        </Button>
+      </div>
+      {error && <p className="text-xs text-destructive">{error.message}</p>}
+      {data && !error && (
+        <div className="text-xs text-foreground space-y-1 bg-secondary/50 rounded p-2">
+          <div className="flex justify-between"><span>Total commission</span><span className="font-medium">${data.totalCommission.toLocaleString()}</span></div>
+          <div className="flex justify-between"><span>Agent share</span><span className="font-medium">${data.agentCommission.toLocaleString()}</span></div>
+          <div className="flex justify-between"><span>Company dollar</span><span className="font-medium">${data.companyDollar.toLocaleString()}</span></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function CommissionPlansManager() {
   const [plans, setPlans] = useState<CommissionPlan[]>([]);
   const [isEditing, setIsEditing] = useState(false);
@@ -38,8 +82,11 @@ export default function CommissionPlansManager() {
 
     try {
       setIsSaving(true);
-      const newPlan: CommissionPlan = {
-        id: currentPlan.id || Math.random().toString(36).substr(2, 9),
+      // Only include `id` when actually editing a real, already-persisted
+      // plan - a client-generated id here would make the backend think this
+      // is an update to a plan that doesn't exist and 404.
+      const payload = {
+        ...(currentPlan.id ? { id: currentPlan.id } : {}),
         name: currentPlan.name,
         splitPercentage: Number(currentPlan.splitPercentage),
         capAmount: Number(currentPlan.capAmount || 0),
@@ -51,15 +98,14 @@ export default function CommissionPlansManager() {
         tiers: currentPlan.tiers || [],
       };
 
-      // Save to database via tRPC
-      await savePlanMutation.mutateAsync(newPlan);
+      // Save to database via tRPC - the server returns the real saved row
+      // (with a real id for newly-created plans), which is the source of
+      // truth here rather than anything built client-side.
+      const saved = await savePlanMutation.mutateAsync(payload);
 
-      let updatedPlans;
-      if (currentPlan.id) {
-        updatedPlans = plans.map(p => p.id === currentPlan.id ? newPlan : p);
-      } else {
-        updatedPlans = [...plans, newPlan];
-      }
+      const updatedPlans = currentPlan.id
+        ? plans.map(p => (p.id === currentPlan.id ? saved : p))
+        : [...plans, saved];
 
       setPlans(updatedPlans);
       await refetch();
@@ -79,10 +125,9 @@ export default function CommissionPlansManager() {
         setIsSaving(true);
         // Delete from database via tRPC
         await deletePlanMutation.mutateAsync(id);
-        
+
         const updatedPlans = plans.filter(p => p.id !== id);
         setPlans(updatedPlans);
-        saveCommissionPlans(updatedPlans);
         await refetch();
         toast.success('Commission plan deleted successfully');
       } catch (error) {
@@ -363,6 +408,7 @@ export default function CommissionPlansManager() {
                     </div>
                   </div>
                 )}
+                <PlanPreview planId={plan.id} />
               </div>
             </CardContent>
           </Card>
