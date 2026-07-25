@@ -563,6 +563,117 @@ export const commissionManagementRouter = router({
   }),
 
   /**
+   * createTeam / updateTeam / deleteTeam — full CRUD for the teams table.
+   *
+   * The teams table must be created first via the SQL in
+   * scripts/create-teams-table-api.ts (or the Supabase dashboard SQL editor).
+   * Schema: id uuid PK, tenant_id uuid, name text, lead_agent text,
+   *         team_split_percentage numeric(5,2), created_at, updated_at.
+   */
+  createTeam: protectedProcedure
+    .input(
+      z.object({
+        name: z.string().min(1),
+        leadAgent: z.string().optional(),
+        teamSplitPercentage: z.number().min(0).max(100).default(0),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      try {
+        const supabase = getSupabaseAdmin();
+        const now = new Date().toISOString();
+        const { data, error } = await supabase
+          .from('teams')
+          .insert({
+            tenant_id: ctx.user.tenantId,
+            name: input.name,
+            lead_agent: input.leadAgent ?? null,
+            team_split_percentage: input.teamSplitPercentage,
+            created_at: now,
+            updated_at: now,
+          })
+          .select('*')
+          .single();
+        if (error || !data) throw new Error(error?.message ?? 'Insert failed');
+
+        await logAuditEvent({
+          tenantId: ctx.user.tenantId,
+          adminId: ctx.user.id,
+          adminName: ctx.user.email || 'Unknown',
+          action: 'user_created',
+          targetType: 'system',
+          targetName: `Team: ${input.name}`,
+          details: `Created team with ${input.teamSplitPercentage}% split`,
+        });
+
+        return { id: data.id as string, name: data.name as string, leadAgent: data.lead_agent as string ?? '', teamSplitPercentage: Number(data.team_split_percentage) };
+      } catch (error) {
+        console.error('Create team error:', error);
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to create team' });
+      }
+    }),
+
+  updateTeam: protectedProcedure
+    .input(
+      z.object({
+        id: z.string(),
+        name: z.string().min(1).optional(),
+        leadAgent: z.string().optional(),
+        teamSplitPercentage: z.number().min(0).max(100).optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      try {
+        const supabase = getSupabaseAdmin();
+        const update: Record<string, unknown> = { updated_at: new Date().toISOString() };
+        if (input.name !== undefined) update.name = input.name;
+        if (input.leadAgent !== undefined) update.lead_agent = input.leadAgent;
+        if (input.teamSplitPercentage !== undefined) update.team_split_percentage = input.teamSplitPercentage;
+
+        const { error } = await supabase
+          .from('teams')
+          .update(update)
+          .eq('id', input.id)
+          .eq('tenant_id', ctx.user.tenantId);
+        if (error) throw new Error(error.message);
+
+        return { success: true };
+      } catch (error) {
+        console.error('Update team error:', error);
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to update team' });
+      }
+    }),
+
+  deleteTeam: protectedProcedure
+    .input(z.string())
+    .mutation(async ({ ctx, input }) => {
+      try {
+        const supabase = getSupabaseAdmin();
+        // Unlink agents from this team first
+        await supabase
+          .from('agent_assignments')
+          .update({ team_id: null })
+          .eq('tenant_id', ctx.user.tenantId)
+          .eq('team_id', input);
+
+        const { error } = await supabase
+          .from('teams')
+          .delete()
+          .eq('id', input)
+          .eq('tenant_id', ctx.user.tenantId);
+        if (error) throw new Error(error.message);
+
+        return { success: true };
+      } catch (error) {
+        console.error('Delete team error:', error);
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to delete team' });
+      }
+    }),
+
+  /**
    * saveAssignments — bulk upsert used by BulkPlanAssignment.tsx.
    * Calls assignAgent for each member of the batch so the same logic
    * (tenant check, plan validation, audit log) applies without duplication.

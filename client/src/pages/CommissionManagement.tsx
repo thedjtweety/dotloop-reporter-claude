@@ -12,6 +12,7 @@ import AgentAssignment from '@/components/AgentAssignment';
 import CommissionAuditReport from '@/components/CommissionAuditReport';
 import CommissionCalculator from '@/components/CommissionCalculator';
 import CommissionPlansManager from '@/components/CommissionPlansManager';
+import TeamsManager from '@/components/TeamsManager';
 import { formatCurrency } from '@/lib/formatUtils';
 import { TxDrillModal, DrillTarget } from '@/components/TxDrillModal';
 import { AgentDetailModal } from '@/components/AgentDetailModal';
@@ -258,6 +259,7 @@ export default function CommissionManagement() {
         <TabsList className="bg-secondary">
           <TabsTrigger value="plans" className="gap-1.5"><DollarSign className="w-3.5 h-3.5" />Plans</TabsTrigger>
           <TabsTrigger value="agents" className="gap-1.5"><Users className="w-3.5 h-3.5" />Agents</TabsTrigger>
+          <TabsTrigger value="teams" className="gap-1.5"><Users className="w-3.5 h-3.5" />Teams</TabsTrigger>
           <TabsTrigger value="calculate" className="gap-1.5"><Calculator className="w-3.5 h-3.5" />Calculate</TabsTrigger>
           <TabsTrigger value="audit" className="gap-1.5"><FileCheck className="w-3.5 h-3.5" />Audit</TabsTrigger>
           <TabsTrigger value="whatif" className="gap-1.5"><TrendingUp className="w-3.5 h-3.5" />What-If</TabsTrigger>
@@ -275,6 +277,13 @@ export default function CommissionManagement() {
           <div className="bg-background border border-border rounded-xl p-6">
             <h3 className="text-foreground font-semibold mb-4">Agent Plan Assignments</h3>
             <AgentAssignment records={filteredRecords} />
+          </div>
+        </TabsContent>
+
+        {/* Teams */}
+        <TabsContent value="teams" className="mt-5">
+          <div className="bg-background border border-border rounded-xl p-6">
+            <TeamsManager />
           </div>
         </TabsContent>
 
