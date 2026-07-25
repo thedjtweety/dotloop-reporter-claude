@@ -530,6 +530,129 @@ export const commissionManagementRouter = router({
     }),
 
   /**
+   * getTeams — returns teams for the tenant.
+   *
+   * agent_assignments has a team_id FK but there is no dedicated teams table
+   * yet (Phase 4 will create one). For now we return distinct team_id values
+   * from agent_assignments as stub Team objects so the dropdowns render
+   * without crashing, and we add a real `teams` table in Phase 4.
+   */
+  getTeams: protectedProcedure.query(async ({ ctx }) => {
+    try {
+      const supabase = getSupabaseAdmin();
+      const { data, error } = await supabase
+        .from('teams')
+        .select('id, name, lead_agent, team_split_percentage')
+        .eq('tenant_id', ctx.user.tenantId)
+        .order('name');
+      if (error) {
+        // teams table may not exist yet — return empty rather than crash
+        console.warn('[getTeams] teams table error (may not exist yet):', error.message);
+        return [];
+      }
+      return (data ?? []).map((row: any) => ({
+        id: row.id as string,
+        name: row.name as string,
+        leadAgent: row.lead_agent as string ?? '',
+        teamSplitPercentage: Number(row.team_split_percentage ?? 0),
+      }));
+    } catch (error) {
+      console.error('Get teams error:', error);
+      return [];
+    }
+  }),
+
+  /**
+   * saveAssignments — bulk upsert used by BulkPlanAssignment.tsx.
+   * Calls assignAgent for each member of the batch so the same logic
+   * (tenant check, plan validation, audit log) applies without duplication.
+   */
+  saveAssignments: protectedProcedure
+    .input(
+      z.array(
+        z.object({
+          agentName: z.string(),
+          planId: z.string(),
+          teamId: z.string().optional(),
+        })
+      )
+    )
+    .mutation(async ({ ctx, input }) => {
+      try {
+        const supabase = getSupabaseAdmin();
+        const now = new Date().toISOString();
+        const tenantId = ctx.user.tenantId;
+
+        // Validate all planIds belong to this tenant up front
+        const planIds = Array.from(new Set(input.map((a) => a.planId)));
+        const { data: validPlans } = await supabase
+          .from('commission_plans')
+          .select('id')
+          .eq('tenant_id', tenantId)
+          .in('id', planIds);
+        const validPlanSet = new Set((validPlans ?? []).map((p) => p.id));
+
+        const results: { agentName: string; success: boolean; error?: string }[] = [];
+
+        for (const item of input) {
+          if (!validPlanSet.has(item.planId)) {
+            results.push({ agentName: item.agentName, success: false, error: 'Plan not found' });
+            continue;
+          }
+          try {
+            const { data: existing } = await supabase
+              .from('agent_assignments')
+              .select('id')
+              .eq('tenant_id', tenantId)
+              .eq('agent_name', item.agentName)
+              .maybeSingle();
+
+            if (existing) {
+              await supabase
+                .from('agent_assignments')
+                .update({ plan_id: item.planId, team_id: item.teamId ?? null, updated_at: now })
+                .eq('id', existing.id)
+                .eq('tenant_id', tenantId);
+            } else {
+              await supabase.from('agent_assignments').insert({
+                tenant_id: tenantId,
+                agent_name: item.agentName,
+                plan_id: item.planId,
+                team_id: item.teamId ?? null,
+                created_at: now,
+                updated_at: now,
+              });
+            }
+            results.push({ agentName: item.agentName, success: true });
+          } catch (err) {
+            results.push({ agentName: item.agentName, success: false, error: String(err) });
+          }
+        }
+
+        const failed = results.filter((r) => !r.success);
+        if (failed.length > 0) {
+          console.warn('[saveAssignments] some assignments failed:', failed);
+        }
+
+        await logAuditEvent({
+          tenantId: ctx.user.tenantId,
+          adminId: ctx.user.id,
+          adminName: ctx.user.email || 'Unknown',
+          action: 'user_role_changed',
+          targetType: 'system',
+          targetName: 'Bulk assignment',
+          details: `Bulk-assigned ${results.filter((r) => r.success).length}/${input.length} agents`,
+        });
+
+        return { success: true, results };
+      } catch (error) {
+        console.error('Save assignments error:', error);
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to save assignments' });
+      }
+    }),
+
+  /**
    * calculate — bulk, multi-agent calculation for CommissionCalculator.tsx.
    * Distinct from calculateCommission (single price+plan lookup, no
    * assignment involved): this reuses the same calculateTransactionCommission

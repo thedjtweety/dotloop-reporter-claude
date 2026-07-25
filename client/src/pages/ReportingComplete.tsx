@@ -29,23 +29,18 @@ export default function ReportingComplete() {
 
   // Generate report mutation
   const generateReportMutation = trpc.reporting.generateReport.useMutation({
-    onSuccess: (data) => {
-      if (selectedFormat === 'pdf') {
-        const blob = new Blob([data], { type: 'application/pdf' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `report-${new Date().toISOString()}.pdf`;
-        a.click();
-      } else {
-        const blob = new Blob([data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `report-${new Date().toISOString()}.xlsx`;
-        a.click();
-      }
-      toast.success('Report generated successfully');
+    onSuccess: (result) => {
+      // Server returns base64-encoded file data
+      const bytes = Uint8Array.from(atob(result.data), (c) => c.charCodeAt(0));
+      const blob = new Blob([bytes], { type: result.mimeType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = result.fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success('Report downloaded successfully');
+      refetchReports();
     },
     onError: (error) => {
       toast.error(error.message || 'Failed to generate report');
