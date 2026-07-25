@@ -48,67 +48,16 @@ interface ActionItem {
   icon: React.ReactNode;
 }
 
-// ─── Static data ─────────────────────────────────────────────────────────────
+// ─── Static placeholder data (sections that have no real data source yet) ─────
 
-const ACTION_ITEMS: ActionItem[] = [
-  {
-    id: '1',
-    type: 'CDA Review',
-    typeColor: '#f59e0b',
-    age: '2h',
-    title: '3 Disbursements Awaiting Signature',
-    description: 'Net commission disbursements pending broker signature before wire.',
-    agent: 'Sarah M., James K., Priya N.',
-    icon: <FileText className="w-4 h-4" />,
-  },
-  {
-    id: '2',
-    type: 'Compliance',
-    typeColor: '#ef4444',
-    age: '1d',
-    title: 'Missing Seller Disclosure',
-    description: '1234 Maple Ave — seller disclosure not uploaded. Closing in 6 days.',
-    agent: 'Marcus L.',
-    icon: <AlertCircle className="w-4 h-4" />,
-  },
-  {
-    id: '3',
-    type: 'Cap Conversation',
-    typeColor: '#10b981',
-    age: '3d',
-    title: 'Agent Passed Annual Cap',
-    description: 'Agent hit $25,000 GCI cap. Post-cap splits now apply.',
-    agent: 'Jordan T.',
-    icon: <TrendingUp className="w-4 h-4" />,
-  },
-  {
-    id: '4',
-    type: 'Stuck Deal',
-    typeColor: '#8b5cf6',
-    age: '47d',
-    title: '88 Pearl Street — 47 Days Stale',
-    description: 'Under contract 47 days with no status update. Follow up needed.',
-    agent: 'Angela B.',
-    icon: <Clock className="w-4 h-4" />,
-  },
-  {
-    id: '5',
-    type: 'Recruit Follow-Up',
-    typeColor: '#06b6d4',
-    age: '5d',
-    title: 'Offer Expires Friday',
-    description: 'Recruiting offer to top-producing agent expires end of week.',
-    agent: 'Chris D. (prospect)',
-    icon: <Users className="w-4 h-4" />,
-  },
-];
-
+// Market Pulse: no live market data integration — labeled "Sample Data" in UI
 const MARKET_PULSE = [
   { label: 'Median DOM', value: '28d', trend: '-3d', up: true, sub: 'Days on market' },
   { label: 'Median Price', value: '$1.04M', trend: '+2.1%', up: true, sub: 'Vs. last month' },
   { label: 'Active Listings', value: '412', trend: '-8.4%', up: false, sub: 'Market inventory' },
 ];
 
+// Recruiting Funnel: no recruiting_prospects table/router yet — labeled "Sample Data" in UI
 const RECRUITING_STAGES = [
   { label: 'Sourced', count: 42, pct: 100, color: '#3b82f6' },
   { label: 'Interviewed', count: 18, pct: 43, color: '#8b5cf6' },
@@ -116,11 +65,6 @@ const RECRUITING_STAGES = [
   { label: 'Joined', count: 3, pct: 7, color: '#10b981' },
 ];
 
-const COMPLIANCE_ISSUES = [
-  { label: 'Missing disclosure', count: 8, color: '#ef4444' },
-  { label: 'Awaiting CDA approval', count: 3, color: '#f59e0b' },
-  { label: 'Stale 30d+', count: 3, color: '#8b5cf6' },
-];
 
 const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -151,11 +95,16 @@ function compactCurrency(n: number) {
 
 // ─── Section label ─────────────────────────────────────────────────────────────
 
-function SectionLabel({ children, sub }: { children: React.ReactNode; sub?: string }) {
+function SectionLabel({ children, sub, sampleData }: { children: React.ReactNode; sub?: string; sampleData?: boolean }) {
   return (
-    <div className="flex items-baseline gap-3 mb-3">
+    <div className="flex items-center gap-3 mb-3">
       <h2 className="text-foreground font-semibold text-xs tracking-widest uppercase">{children}</h2>
-      {sub && <span className="text-muted-foreground text-xs">{sub}</span>}
+      {sampleData && (
+        <span className="text-xs px-1.5 py-0.5 rounded bg-yellow-500/15 text-yellow-500 font-medium border border-yellow-500/20">
+          Sample Data
+        </span>
+      )}
+      {sub && !sampleData && <span className="text-muted-foreground text-xs">{sub}</span>}
     </div>
   );
 }
@@ -198,8 +147,6 @@ export default function Dashboard() {
   const [editingTarget, setEditingTarget] = useState(false);
   const [targetInput, setTargetInput] = useState('');
   const targetInputRef = useRef<HTMLInputElement>(null);
-
-  const visibleActions = ACTION_ITEMS.filter(a => !dismissed.has(a.id));
 
   useEffect(() => {
     if (editingTarget) targetInputRef.current?.focus();
@@ -312,6 +259,27 @@ export default function Dashboard() {
     revenue: { '30': ucVolume * 0.4, '60': ucVolume * 0.7, '90': ucVolume * 0.9 },
   };
 
+  // ── File Compliance (computed from complianceStatus on each DotloopRecord) ──
+  const fileCompliancePct = useMemo(() => {
+    if (!filteredRecords.length) return 0;
+    const compliant = filteredRecords.filter(r => r.complianceStatus === 'Approved').length;
+    return Math.round((compliant / filteredRecords.length) * 100);
+  }, [filteredRecords]);
+
+  const complianceIssues = useMemo(() => {
+    const pending = filteredRecords.filter(r =>
+      r.complianceStatus && r.complianceStatus !== 'Approved' &&
+      r.complianceStatus !== 'No Status' && r.complianceStatus !== ''
+    ).length;
+    const noStatus = filteredRecords.filter(r =>
+      !r.complianceStatus || r.complianceStatus === 'No Status' || r.complianceStatus === ''
+    ).length;
+    return [
+      { label: 'Pending / not approved', count: pending, color: '#f59e0b' },
+      { label: 'No status on file', count: noStatus, color: '#8b5cf6' },
+    ].filter(i => i.count > 0);
+  }, [filteredRecords]);
+
   // ── AI insights ──
   const aiInsights = useMemo(() => {
     const topAgent = [...agentMetrics].sort((a, b) => b.closedDeals - a.closedDeals)[0];
@@ -341,12 +309,12 @@ export default function Dashboard() {
         color: '#3b82f6', bg: 'bg-blue-500/10',
         tag: 'Status', tagCls: 'bg-blue-500/20 text-blue-400 border-0',
         title: 'No anomalies detected',
-        body: `All ${totalTx} transactions look clean. File compliance at 92%.`,
+        body: `All ${totalTx} transactions processed. File compliance at ${fileCompliancePct}%.`,
       },
     ];
-  }, [agentMetrics, closed, underContract, closingRate, totalTx]);
+  }, [agentMetrics, closed, underContract, closingRate, totalTx, fileCompliancePct]);
 
-  // ── Activity row ──
+  // ── Activity row (no CRM/calendar integration — sample data) ──
   const activityNow = [
     { label: 'Appointments',        value: 14, trend: +3,  icon: <Users className="w-4 h-4 text-blue-400" /> },
     { label: 'Showings logged',     value: 23, trend: +5,  icon: <Home className="w-4 h-4 text-emerald-400" /> },
@@ -354,6 +322,64 @@ export default function Dashboard() {
     { label: 'Listings going live', value: 3,  trend: 0,   icon: <BarChart2 className="w-4 h-4 text-purple-400" /> },
     { label: 'Open houses Sat/Sun', value: 8,  trend: +1,  icon: <Target className="w-4 h-4 text-cyan-400" /> },
   ];
+
+  // ── Action Queue (computed from real data) ──
+  const actionItems = useMemo((): ActionItem[] => {
+    const items: ActionItem[] = [];
+    const nowMs = Date.now();
+    const stuckThreshold = 30;
+
+    filteredRecords
+      .filter(isUnderContract)
+      .map(r => {
+        const created = r.createdDate ? new Date(r.createdDate) : null;
+        const days = created ? Math.floor((nowMs - created.getTime()) / 86400000) : 0;
+        return { r, days };
+      })
+      .filter(({ days }) => days > stuckThreshold)
+      .sort((a, b) => b.days - a.days)
+      .slice(0, 2)
+      .forEach(({ r, days }) => {
+        items.push({
+          id: `stuck-${r.loopId}`,
+          type: 'Stuck Deal',
+          typeColor: '#8b5cf6',
+          age: `${days}d`,
+          title: `${r.address || r.loopName || 'Deal'} — ${days} Days Stale`,
+          description: `Under contract ${days} days with no status update. Follow-up may be needed.`,
+          agent: r.agents || '—',
+          icon: <Clock className="w-4 h-4" />,
+        });
+      });
+
+    filteredRecords
+      .filter(r =>
+        r.complianceStatus &&
+        r.complianceStatus !== 'Approved' &&
+        r.complianceStatus !== 'No Status' &&
+        r.complianceStatus !== ''
+      )
+      .slice(0, 2)
+      .forEach(r => {
+        items.push({
+          id: `compliance-${r.loopId}`,
+          type: 'Compliance',
+          typeColor: '#ef4444',
+          age: '—',
+          title: `${r.complianceStatus}: ${r.address || r.loopName || 'Transaction'}`,
+          description: `${r.loopStatus || 'Unknown status'} · ${r.agents || '—'}`,
+          agent: r.agents || '—',
+          icon: <AlertCircle className="w-4 h-4" />,
+        });
+      });
+
+    return items;
+  }, [filteredRecords]);
+
+  const visibleActions = useMemo(
+    () => actionItems.filter(a => !dismissed.has(a.id)),
+    [actionItems, dismissed],
+  );
 
   // ─── Empty state ─────────────────────────────────────────────────────────────
 
@@ -386,36 +412,44 @@ export default function Dashboard() {
 
       {/* ── 1. ACTION QUEUE ── */}
       <section>
-        <SectionLabel sub={`${visibleActions.length} items`}>Action Queue</SectionLabel>
-        <div className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1">
-          {visibleActions.map(item => (
-            <div
-              key={item.id}
-              className="flex-none w-60 bg-background border border-border rounded-xl p-4 cursor-pointer hover:border-border transition-colors group"
-            >
-              <div className="flex items-start justify-between mb-2">
-                <div className="flex items-center gap-2">
-                  <span className="p-1.5 rounded-lg" style={{ background: item.typeColor + '20', color: item.typeColor }}>
-                    {item.icon}
-                  </span>
-                  <span className="text-xs font-semibold" style={{ color: item.typeColor }}>{item.type}</span>
+        <SectionLabel sub={visibleActions.length > 0 ? `${visibleActions.length} items` : undefined}>Action Queue</SectionLabel>
+        {visibleActions.length === 0 ? (
+          <div className="bg-background border border-border rounded-xl p-5 text-center">
+            <CheckCircle2 className="w-6 h-6 text-emerald-400 mx-auto mb-2" />
+            <p className="text-foreground text-sm font-medium">No items require attention</p>
+            <p className="text-muted-foreground text-xs mt-1">No stuck deals or compliance issues in your current data.</p>
+          </div>
+        ) : (
+          <div className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1">
+            {visibleActions.map(item => (
+              <div
+                key={item.id}
+                className="flex-none w-60 bg-background border border-border rounded-xl p-4 cursor-pointer hover:border-border transition-colors group"
+              >
+                <div className="flex items-start justify-between mb-2">
+                  <div className="flex items-center gap-2">
+                    <span className="p-1.5 rounded-lg" style={{ background: item.typeColor + '20', color: item.typeColor }}>
+                      {item.icon}
+                    </span>
+                    <span className="text-xs font-semibold" style={{ color: item.typeColor }}>{item.type}</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <span className="text-xs text-muted-foreground">{item.age}</span>
+                    <button
+                      onClick={e => { e.stopPropagation(); setDismissed(prev => new Set([...prev, item.id])); }}
+                      className="text-muted-foreground hover:text-muted-foreground ml-0.5 opacity-0 group-hover:opacity-100 transition-opacity"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1">
-                  <span className="text-xs text-muted-foreground">{item.age}</span>
-                  <button
-                    onClick={e => { e.stopPropagation(); setDismissed(prev => new Set([...prev, item.id])); }}
-                    className="text-muted-foreground hover:text-muted-foreground ml-0.5 opacity-0 group-hover:opacity-100 transition-opacity"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </div>
+                <p className="text-foreground text-sm font-semibold leading-snug mb-1">{item.title}</p>
+                <p className="text-muted-foreground text-xs leading-relaxed mb-2 line-clamp-2">{item.description}</p>
+                <p className="text-muted-foreground text-xs">{item.agent}</p>
               </div>
-              <p className="text-foreground text-sm font-semibold leading-snug mb-1">{item.title}</p>
-              <p className="text-muted-foreground text-xs leading-relaxed mb-2 line-clamp-2">{item.description}</p>
-              <p className="text-muted-foreground text-xs">{item.agent}</p>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* ── 2. GOAL & PIPELINE COVERAGE ── */}
@@ -741,7 +775,7 @@ export default function Dashboard() {
 
         {/* Activity Right Now */}
         <div className="bg-background border border-border rounded-xl p-5">
-          <SectionLabel>Activity Right Now</SectionLabel>
+          <SectionLabel sampleData>Activity Right Now</SectionLabel>
           <div className="space-y-3">
             {activityNow.map(item => (
               <div key={item.label} className="flex items-center justify-between">
@@ -770,7 +804,7 @@ export default function Dashboard() {
 
         {/* Agent Recruiting Funnel */}
         <div className="bg-background border border-border rounded-xl p-5">
-          <SectionLabel>Agent Recruiting Funnel</SectionLabel>
+          <SectionLabel sampleData>Agent Recruiting Funnel</SectionLabel>
           <div className="space-y-4">
             {RECRUITING_STAGES.map(stage => (
               <div key={stage.label}>
@@ -801,33 +835,37 @@ export default function Dashboard() {
               <svg viewBox="0 0 36 36" className="w-14 h-14 -rotate-90">
                 <circle cx="18" cy="18" r="15.9" fill="none" stroke="#1a2332" strokeWidth="3.5" />
                 <circle cx="18" cy="18" r="15.9" fill="none" stroke="#10b981" strokeWidth="3.5"
-                  strokeDasharray="92 8" strokeLinecap="round" />
+                  strokeDasharray={`${fileCompliancePct} ${100 - fileCompliancePct}`} strokeLinecap="round" />
               </svg>
-              <span className="absolute inset-0 flex items-center justify-center text-white font-bold text-xs">92%</span>
+              <span className="absolute inset-0 flex items-center justify-center text-white font-bold text-xs">{fileCompliancePct}%</span>
             </div>
             <div>
-              <p className="text-foreground font-bold text-2xl tabular-nums">92%</p>
+              <p className="text-foreground font-bold text-2xl tabular-nums">{fileCompliancePct}%</p>
               <p className="text-muted-foreground text-xs">Compliance score</p>
-              <p className="text-emerald-400 text-xs mt-0.5">↑ 3% vs last month</p>
+              <p className="text-muted-foreground text-xs mt-0.5">Based on {filteredRecords.length} records</p>
             </div>
           </div>
-          <div className="space-y-2">
-            {COMPLIANCE_ISSUES.map(issue => (
-              <div key={issue.label} className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full flex-none" style={{ background: issue.color }} />
-                  <span className="text-foreground text-xs">{issue.label}</span>
+          {complianceIssues.length > 0 ? (
+            <div className="space-y-2">
+              {complianceIssues.map(issue => (
+                <div key={issue.label} className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full flex-none" style={{ background: issue.color }} />
+                    <span className="text-foreground text-xs">{issue.label}</span>
+                  </div>
+                  <span className="font-bold text-sm tabular-nums" style={{ color: issue.color }}>{issue.count}</span>
                 </div>
-                <span className="font-bold text-sm tabular-nums" style={{ color: issue.color }}>{issue.count}</span>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-emerald-400 text-xs">All records show Approved status</p>
+          )}
         </div>
       </div>
 
       {/* ── 7. MARKET PULSE ── */}
       <section>
-        <SectionLabel>Market Pulse</SectionLabel>
+        <SectionLabel sampleData>Market Pulse</SectionLabel>
         <div className="grid grid-cols-3 gap-4">
           {MARKET_PULSE.map(item => (
             <div key={item.label} className="bg-background border border-border rounded-xl p-5">
@@ -851,7 +889,7 @@ export default function Dashboard() {
             { label: 'Net to Brokerage', value: compactCurrency(companyDollar),  sub: 'Company dollar YTD',    color: 'text-emerald-400', records: closedRecs },
             { label: 'Avg GCI per Deal',  value: compactCurrency(avgGCI),         sub: `Based on ${totalTx} deals`, color: 'text-blue-400',    records: closedRecs },
             { label: 'Caps Collected',    value: compactCurrency(totalGCI * 0.08), sub: 'Est. from GCI',         color: 'text-yellow-400',  records: closedRecs },
-            { label: 'Agent Retention',   value: '96%',                            sub: '1 agent lost YTD',      color: 'text-purple-400',  records: filteredRecords },
+            { label: 'Agent Retention',   value: '—',                              sub: 'No historical data',    color: 'text-purple-400',  records: filteredRecords },
           ].map(m => (
             <div key={m.label}
               onClick={() => setDrillTarget({ title: m.label, records: m.records })}
