@@ -109,3 +109,4 @@ temp/
 # Database backups
 backups/
 .claude/worktrees/
+.claude/launch.json
