@@ -257,6 +257,37 @@ export const reportingRouter = router({
   }),
 
   /**
+   * getAgents — distinct agent names for the "select specific agents to
+   * include" checkbox list. There's no dedicated agents table; agent names
+   * are free-text on loops.listing_agent/buying_agent, same as everywhere
+   * else in the app, so `id` is just the name itself.
+   */
+  getAgents: protectedProcedure.query(async ({ ctx }) => {
+    try {
+      const supabase = getSupabaseAdmin();
+      const { data, error } = await supabase
+        .from('loops')
+        .select('listing_agent, buying_agent')
+        .eq('tenant_id', ctx.user.tenantId);
+      if (error) throw new Error(error.message);
+
+      const names = new Set<string>();
+      for (const row of data ?? []) {
+        if (row.listing_agent) names.add(row.listing_agent);
+        if (row.buying_agent) names.add(row.buying_agent);
+      }
+
+      return Array.from(names)
+        .sort()
+        .map((name) => ({ id: name, name }));
+    } catch (error) {
+      console.error('Get agents error:', error);
+      if (error instanceof TRPCError) throw error;
+      throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to fetch agents' });
+    }
+  }),
+
+  /**
    * Scheduled/recurring emailed reports — deliberately NOT implemented.
    *
    * This used to return `success: true` and log an audit event without

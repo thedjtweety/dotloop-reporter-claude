@@ -18,6 +18,7 @@ import { Badge } from '@/components/ui/badge';
 import { AlertCircle, CheckCircle, Loader2, Download, RefreshCw } from 'lucide-react';
 import { trpc } from '@/lib/trpc';
 import { getRecentFiles } from '@/lib/storage';
+import { useTransactionData } from '@/contexts/TransactionDataContext';
 import ExportPDFButton from '@/components/ExportPDFButton';
 import AgentCommissionSummary from '@/components/AgentCommissionSummary';
 import CommissionVarianceReport from '@/components/CommissionVarianceReport';
@@ -35,6 +36,7 @@ interface CalculationResult {
 }
 
 export default function CommissionCalculator() {
+  const { filteredRecords } = useTransactionData();
   const [loading, setLoading] = useState(false);
   const [calculating, setCalculating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,13 +65,24 @@ export default function CommissionCalculator() {
     refetchAssignments();
   }, []);
 
-  // Load recent transaction data on mount
+  // Load transaction data - the live dataset (loops synced via Dotloop or
+  // persisted CSV upload) is the primary source, since that's what every
+  // other page in the app reads. Legacy localStorage demo-data/IndexedDB
+  // recent-files are kept as a fallback for offline/demo-only sessions
+  // where the live context is empty.
   useEffect(() => {
+    if (filteredRecords.length > 0) {
+      setTransactions(filteredRecords);
+      setHasData(true);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
     const loadRecentData = async () => {
       try {
         setLoading(true);
-        
-        // First check for demo data in localStorage
+
         const demoDataStr = localStorage.getItem('dotloop_demo_data');
         if (demoDataStr) {
           try {
@@ -85,8 +98,7 @@ export default function CommissionCalculator() {
             console.error('Failed to parse demo data:', e);
           }
         }
-        
-        // Fall back to recent files
+
         const recentFiles = await getRecentFiles();
         if (recentFiles.length > 0) {
           const mostRecent = recentFiles[0];
@@ -98,7 +110,7 @@ export default function CommissionCalculator() {
             setError('No transaction data found in recent uploads');
           }
         } else {
-          setError('No recent uploads found. Please upload a Dotloop export first.');
+          setError('No transaction data available. Upload a Dotloop export or connect a live account first.');
         }
       } catch (err) {
         setError(`Failed to load transaction data: ${err instanceof Error ? err.message : 'Unknown error'}`);
@@ -108,7 +120,7 @@ export default function CommissionCalculator() {
     };
 
     loadRecentData();
-  }, []);
+  }, [filteredRecords]);
 
   const handleCalculate = async () => {
     try {
@@ -164,7 +176,7 @@ export default function CommissionCalculator() {
           data: response.data,
           timestamp: new Date().toISOString(),
           transactionCount: transactions.length,
-          agentCount: new Set(transactions.map(t => t.agentName)).size,
+          agentCount: new Set(transactions.flatMap(t => (t.agents || '').split(',').map(a => a.trim()).filter(Boolean))).size,
         });
       } else {
         setError('Calculation failed. Please check your data and try again.');
@@ -260,15 +272,15 @@ export default function CommissionCalculator() {
                 </div>
               </div>
             </Card>
-            {result.data && <AgentCommissionSummary data={result.data} />}
+            {result.data && <AgentCommissionSummary breakdowns={result.data.breakdowns} />}
           </TabsContent>
 
           <TabsContent value="breakdown">
-            {result.data && <AgentCommissionSummary data={result.data} detailed />}
+            {result.data && <AgentCommissionSummary breakdowns={result.data.breakdowns} />}
           </TabsContent>
 
           <TabsContent value="variance">
-            {result.data && <CommissionVarianceReport data={result.data} />}
+            <CommissionVarianceReport records={transactions} />
           </TabsContent>
         </Tabs>
       )}

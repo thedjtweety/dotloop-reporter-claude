@@ -19,6 +19,8 @@ import { protectedProcedure, router } from '../_core/trpc';
 import { TRPCError } from '@trpc/server';
 import { getSupabaseAdmin } from '../lib/supabase';
 import { logAuditEvent } from '../lib/audit-logger';
+import { calculateTransactionCommission } from '../lib/commission-calculator';
+import type { CommissionPlan } from '../lib/commission-calculator';
 
 function toPlanDTO(row: any) {
   return {
@@ -524,6 +526,125 @@ export const commissionManagementRouter = router({
         console.error('Get commission audit error:', error);
         if (error instanceof TRPCError) throw error;
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to fetch commission audit' });
+      }
+    }),
+
+  /**
+   * calculate — bulk, multi-agent calculation for CommissionCalculator.tsx.
+   * Distinct from calculateCommission (single price+plan lookup, no
+   * assignment involved): this reuses the same calculateTransactionCommission
+   * engine already proven correct in commission-recalculation.ts's
+   * recalculateForAgent, just looped across every agent found in the given
+   * transactions rather than one agent at a time. No new tables or math -
+   * the hard part (the calculation itself) already existed.
+   */
+  calculate: protectedProcedure
+    .input(
+      z.object({
+        transactions: z.array(
+          z.object({
+            id: z.string(),
+            loopName: z.string().optional(),
+            closingDate: z.string().optional(),
+            agents: z.string().optional(),
+            salePrice: z.number().optional(),
+            commissionRate: z.number().optional(),
+          })
+        ),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      try {
+        const supabase = getSupabaseAdmin();
+        const tenantId = ctx.user.tenantId;
+
+        const agentNames = new Set<string>();
+        for (const t of input.transactions) {
+          (t.agents ?? '').split(',').map((a) => a.trim()).filter(Boolean).forEach((a) => agentNames.add(a));
+        }
+
+        const { data: assignments } = await supabase
+          .from('agent_assignments')
+          .select('agent_name, plan_id')
+          .eq('tenant_id', tenantId)
+          .in('agent_name', Array.from(agentNames));
+
+        const planIds = Array.from(new Set((assignments ?? []).map((a) => a.plan_id).filter(Boolean)));
+        const { data: plans } = planIds.length
+          ? await supabase.from('commission_plans').select('*').eq('tenant_id', tenantId).in('id', planIds)
+          : { data: [] as any[] };
+
+        const planById = new Map((plans ?? []).map((p) => [p.id, p]));
+        const planIdByAgent = new Map((assignments ?? []).map((a) => [a.agent_name, a.plan_id]));
+
+        const breakdowns: any[] = [];
+        const ytdByAgent = new Map<string, { totalCommission: number; transactionCount: number; ytdCompanyDollar: number }>();
+
+        for (const agentName of agentNames) {
+          const planId = planIdByAgent.get(agentName);
+          const planRow = planId ? planById.get(planId) : null;
+          if (!planRow) continue; // no plan assigned - nothing to calculate for this agent
+
+          const planForCalc: CommissionPlan = {
+            id: planRow.id,
+            name: planRow.name,
+            splitPercentage: planRow.split_percentage,
+            capAmount: planRow.cap_amount || 0,
+            postCapSplit: planRow.post_cap_split || 100,
+            royaltyPercentage: planRow.royalty_percentage || undefined,
+            royaltyCap: planRow.royalty_cap || undefined,
+            useSliding: Boolean(planRow.use_sliding),
+            tiers: planRow.tiers || undefined,
+            deductions: planRow.deductions || undefined,
+          };
+
+          const agentTransactions = input.transactions
+            .filter((t) => (t.agents ?? '').split(',').map((a) => a.trim()).includes(agentName))
+            .sort((a, b) => new Date(a.closingDate || '').getTime() - new Date(b.closingDate || '').getTime());
+
+          let ytdCompanyDollar = 0;
+          let totalCommission = 0;
+          for (const t of agentTransactions) {
+            try {
+              const breakdown = calculateTransactionCommission(
+                {
+                  id: t.id,
+                  loopName: t.loopName || 'Unknown',
+                  closingDate: t.closingDate || new Date().toISOString(),
+                  agents: t.agents || agentName,
+                  salePrice: t.salePrice || 0,
+                  commissionRate: t.commissionRate || 0,
+                },
+                agentName,
+                planForCalc,
+                undefined,
+                ytdCompanyDollar
+              );
+              totalCommission += breakdown.agentNetCommission;
+              ytdCompanyDollar = breakdown.ytdAfterTransaction;
+              breakdowns.push(breakdown);
+            } catch (err) {
+              console.error(`[commission.calculate] error for transaction ${t.id}:`, err);
+            }
+          }
+
+          ytdByAgent.set(agentName, {
+            totalCommission: Math.round(totalCommission),
+            transactionCount: agentTransactions.length,
+            ytdCompanyDollar: Math.round(ytdCompanyDollar),
+          });
+        }
+
+        const ytdSummaries = Array.from(ytdByAgent.entries()).map(([agentName, summary]) => ({
+          agentName,
+          ...summary,
+        }));
+
+        return { success: true, data: { breakdowns, ytdSummaries } };
+      } catch (error) {
+        console.error('Bulk calculate error:', error);
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to calculate commissions' });
       }
     }),
 });
