@@ -1,10 +1,14 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 import {
   validateFileSize,
   validateFileType,
   validateCSVStructure,
-  validateCSVFile,
+  validateParsedRecords,
+  validateCSVData,
 } from './csvValidation';
+import { parseCSV, parseCSVRaw } from './csvParser';
 
 describe('CSV Validation Utility', () => {
   describe('validateFileSize', () => {
@@ -108,11 +112,11 @@ describe('CSV Validation Utility', () => {
     });
   });
 
-  describe('validateCSVFile', () => {
+  describe('validateParsedRecords', () => {
     it('should validate a complete valid CSV file', async () => {
       const csvContent = 'Name,Email\nJohn,john@example.com\n';
       const file = new File([csvContent], 'test.csv', { type: 'text/csv' });
-      const result = await validateCSVFile(file);
+      const result = await validateParsedRecords(file);
       expect(result.isValid).toBe(true);
       expect(result.error).toBeUndefined();
     });
@@ -120,14 +124,14 @@ describe('CSV Validation Utility', () => {
     it('should fail if file size exceeds limit', async () => {
       const largeData = new Array(11 * 1024 * 1024).fill('a').join('');
       const file = new File([largeData], 'large.csv', { type: 'text/csv' });
-      const result = await validateCSVFile(file, { maxSizeMB: 10 });
+      const result = await validateParsedRecords(file, { maxSizeMB: 10 });
       expect(result.isValid).toBe(false);
       expect(result.error).toContain('exceeds maximum allowed size');
     });
 
     it('should fail if file type is invalid', async () => {
       const file = new File(['test data'], 'test.txt', { type: 'text/plain' });
-      const result = await validateCSVFile(file);
+      const result = await validateParsedRecords(file);
       expect(result.isValid).toBe(false);
       expect(result.error).toContain('Invalid file type');
     });
@@ -135,7 +139,7 @@ describe('CSV Validation Utility', () => {
     it('should fail if CSV structure is invalid', async () => {
       const csvContent = 'Name,Email\n'; // Only headers
       const file = new File([csvContent], 'test.csv', { type: 'text/csv' });
-      const result = await validateCSVFile(file);
+      const result = await validateParsedRecords(file);
       expect(result.isValid).toBe(false);
       expect(result.error).toContain('at least a header row and one data row');
     });
@@ -143,7 +147,7 @@ describe('CSV Validation Utility', () => {
     it('should validate required headers', async () => {
       const csvContent = 'Name,Email\nJohn,john@example.com\n';
       const file = new File([csvContent], 'test.csv', { type: 'text/csv' });
-      const result = await validateCSVFile(file, {
+      const result = await validateParsedRecords(file, {
         requiredHeaders: ['Name', 'Email', 'Phone'],
       });
       expect(result.isValid).toBe(false);
@@ -154,9 +158,48 @@ describe('CSV Validation Utility', () => {
       // Create a file that's 2KB (larger than 1KB limit)
       const largeData = new Array(2 * 1024).fill('a').join('');
       const file = new File([largeData], 'test.csv', { type: 'text/csv' });
-      const result = await validateCSVFile(file, { maxSizeMB: 0.001 });
+      const result = await validateParsedRecords(file, { maxSizeMB: 0.001 });
       expect(result.isValid).toBe(false);
       expect(result.error).toContain('exceeds maximum allowed size');
+    });
+  });
+
+  describe('validateCSVData — Conflicting Column Mapping (real upload flow)', () => {
+    // Mirrors what Home.tsx does on upload: parseCSVRaw() for headers/rows,
+    // parseCSV() for normalized records, then validateCSVData() with all three.
+    function runUploadFlow(fixtureFileName: string) {
+      const absolute = resolve(__dirname, '../../../test-fixtures/csv', fixtureFileName);
+      const text = readFileSync(absolute, 'utf-8');
+      const { headers: rawHeaders, rows: rawRows } = parseCSVRaw(text);
+      const records = parseCSV(text);
+      return validateCSVData(fixtureFileName, records, rawHeaders, rawRows);
+    }
+
+    it('good_full_export.csv: Closing Date and Contract Dates/Closing Date agree on every row — 0 warnings', () => {
+      const report = runUploadFlow('good_full_export.csv');
+      const conflictIssue = report.issues.find((i) => i.field === 'Conflicting Column Mapping');
+      expect(conflictIssue).toBeUndefined();
+      expect(report.warnings).toBe(0);
+    });
+
+    it('messy_data_hygiene_issues.csv: still flags the rows that genuinely disagree (listingDate row 5, leadSource row 6)', () => {
+      const report = runUploadFlow('messy_data_hygiene_issues.csv');
+      const conflictIssue = report.issues.find((i) => i.field === 'Conflicting Column Mapping');
+      expect(conflictIssue).toBeDefined();
+      if (!conflictIssue) return;
+
+      // 2 of 11 raw rows actually disagree — not a blanket 100%/all-records claim.
+      expect(conflictIssue.count).toBe(2);
+      expect(conflictIssue.percentage).toBeLessThan(100);
+      expect(conflictIssue.examples.some((e) => e.includes('Row 5'))).toBe(true);
+      expect(conflictIssue.examples.some((e) => e.includes('Row 6'))).toBe(true);
+    });
+
+    it('messy_data_hygiene_issues.csv: other hygiene issue types are unaffected by this change', () => {
+      const report = runUploadFlow('messy_data_hygiene_issues.csv');
+      // Sanity check that the fix didn't collapse the report to just the one issue type.
+      const otherIssues = report.issues.filter((i) => i.field !== 'Conflicting Column Mapping');
+      expect(otherIssues.length).toBeGreaterThan(0);
     });
   });
 });

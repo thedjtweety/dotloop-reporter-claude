@@ -12,6 +12,7 @@ import React, { createContext, useContext, useState, useEffect, useRef, useMemo,
 import { DotloopRecord, DashboardMetrics, AgentMetrics, calculateMetrics, calculateAgentMetrics } from '@/lib/csvParser';
 import { generateSampleData } from '@/lib/sampleData';
 import supabase from '@/lib/supabase';
+import { ValidationReport } from '@/lib/csvValidation';
 
 export interface CommissionPlan {
   id: string;
@@ -90,6 +91,17 @@ interface TransactionDataContextType {
     closeRate: number;
   };
 
+  // Validation report from the most recent CSV upload
+  validationReport: ValidationReport | null;
+  setValidationReport: (report: ValidationReport | null) => void;
+  showValidationBanner: boolean;
+  setShowValidationBanner: (show: boolean) => void;
+  // Report modal — separate from the banner so it can be opened directly
+  // (e.g. a persistent "Data Quality Report" link) even when the banner
+  // is suppressed or dismissed.
+  showValidationReport: boolean;
+  setShowValidationReport: (show: boolean) => void;
+
   // Comparison mode
   comparisonMode: boolean;
   comparisonDataSet: ComparisonDataSet | null;
@@ -149,6 +161,9 @@ export function TransactionDataProvider({ children }: { children: ReactNode }) {
   const [teamFilter, setTeamFilterState] = useState<TeamFilter>(DEFAULT_TEAM_FILTER);
   const [isDemoMode, setIsDemoMode] = useState(false);
   const [activeDataSetName, setActiveDataSetName] = useState('');
+  const [validationReport, setValidationReport] = useState<ValidationReport | null>(null);
+  const [showValidationBanner, setShowValidationBanner] = useState(false);
+  const [showValidationReport, setShowValidationReport] = useState(false);
 
   // Comparison mode state
   const [comparisonMode, setComparisonMode] = useState(false);
@@ -300,6 +315,14 @@ export function TransactionDataProvider({ children }: { children: ReactNode }) {
       totalGCI: metrics?.totalCommission ?? 0,
       closeRate: metrics?.closingRate ?? 0,
     },
+
+    // Validation report
+    validationReport,
+    setValidationReport,
+    showValidationBanner,
+    setShowValidationBanner,
+    showValidationReport,
+    setShowValidationReport,
 
     // Comparison mode
     comparisonMode,

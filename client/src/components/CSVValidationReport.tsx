@@ -4,31 +4,10 @@ import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
+import type { ValidationIssue, ValidationReport } from '@/lib/csvValidation';
 
-export interface ValidationIssue {
-  field: string;
-  severity: 'error' | 'warning' | 'info';
-  count: number;
-  percentage: number;
-  examples: string[];
-  suggestion: string;
-}
-
-export interface ValidationReport {
-  fileName: string;
-  totalRecords: number;
-  validRecords: number;
-  recordsWithIssues: number;
-  overallQuality: number;
-  fieldCompleteness: {
-    field: string;
-    complete: number;
-    percentage: number;
-  }[];
-  issues: ValidationIssue[];
-  criticalIssues: number;
-  warnings: number;
-}
+// Re-export so callers that imported these types from this component keep working.
+export type { ValidationIssue, ValidationReport };
 
 interface CSVValidationReportProps {
   report: ValidationReport;

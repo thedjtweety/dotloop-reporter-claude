@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { AlertCircle, CheckCircle2, AlertTriangle, Info, X, ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { ValidationReport, ValidationIssue } from '@/lib/csvValidation';
+import { ValidationReport, ValidationIssue, IssueGroup } from '@/lib/csvValidation';
 
 interface CSVValidationReportModalProps {
   isOpen: boolean;
@@ -12,6 +12,37 @@ interface CSVValidationReportModalProps {
   isLoading?: boolean;
 }
 
+function computeIssueGroups(issues: ValidationIssue[]): IssueGroup[] {
+  const groupMap = new Map<string, ValidationIssue[]>();
+
+  for (const issue of issues) {
+    const label = issue.group ?? 'General Issues';
+    if (!groupMap.has(label)) groupMap.set(label, []);
+    groupMap.get(label)!.push(issue);
+  }
+
+  const groups: IssueGroup[] = [];
+  for (const [label, groupIssues] of groupMap) {
+    const worstSeverity = groupIssues.some((i) => i.severity === 'error')
+      ? 'error'
+      : groupIssues.some((i) => i.severity === 'warning')
+      ? 'warning'
+      : 'info';
+    groups.push({
+      label,
+      severity: worstSeverity,
+      issues: groupIssues,
+      count: groupIssues.reduce((s, i) => s + i.count, 0),
+    });
+  }
+
+  // Sort: errors first, then warnings, then info
+  const order = { error: 0, warning: 1, info: 2 };
+  groups.sort((a, b) => order[a.severity] - order[b.severity]);
+
+  return groups;
+}
+
 export function CSVValidationReportModal({
   isOpen,
   report,
@@ -19,13 +50,25 @@ export function CSVValidationReportModal({
   onProceed,
   isLoading = false,
 }: CSVValidationReportModalProps) {
-  const [expandedIssues, setExpandedIssues] = useState<string[]>([]);
+  const groups = report ? computeIssueGroups(report.issues) : [];
+
+  // Errors open by default, info collapsed by default
+  const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
+
+  // Re-initialise when report changes
+  React.useEffect(() => {
+    if (!report) return;
+    const defaultOpen = computeIssueGroups(report.issues)
+      .filter((g) => g.severity !== 'info')
+      .map((g) => g.label);
+    setExpandedGroups(defaultOpen);
+  }, [report?.fileName]);
 
   if (!isOpen || !report) return null;
 
-  const toggleIssue = (field: string) => {
-    setExpandedIssues(prev =>
-      prev.includes(field) ? prev.filter(f => f !== field) : [...prev, field]
+  const toggleGroup = (label: string) => {
+    setExpandedGroups((prev) =>
+      prev.includes(label) ? prev.filter((l) => l !== label) : [...prev, label]
     );
   };
 
@@ -44,11 +87,22 @@ export function CSVValidationReportModal({
   const getSeverityIcon = (severity: 'error' | 'warning' | 'info') => {
     switch (severity) {
       case 'error':
-        return <AlertCircle className="w-5 h-5 text-red-500" />;
+        return <AlertCircle className="w-4 h-4 text-red-500" />;
       case 'warning':
-        return <AlertTriangle className="w-5 h-5 text-yellow-500" />;
+        return <AlertTriangle className="w-4 h-4 text-yellow-500" />;
       case 'info':
-        return <Info className="w-5 h-5 text-blue-500" />;
+        return <Info className="w-4 h-4 text-blue-500" />;
+    }
+  };
+
+  const getSeverityGroupStyle = (severity: 'error' | 'warning' | 'info') => {
+    switch (severity) {
+      case 'error':
+        return 'border-red-500/30 bg-red-500/5';
+      case 'warning':
+        return 'border-yellow-500/30 bg-yellow-500/5';
+      case 'info':
+        return 'border-blue-500/20 bg-blue-500/5';
     }
   };
 
@@ -126,58 +180,74 @@ export function CSVValidationReportModal({
             </div>
           </div>
 
-          {/* Issues and Suggestions */}
-          {report.issues.length > 0 && (
+          {/* Grouped Issues */}
+          {groups.length > 0 && (
             <div>
               <h3 className="text-lg font-semibold text-foreground mb-4">
-                Issues Found ({report.criticalIssues} critical, {report.warnings} warnings)
+                Issues Found ({report.criticalIssues} error{report.criticalIssues !== 1 ? 's' : ''},{' '}
+                {report.warnings} warning{report.warnings !== 1 ? 's' : ''})
               </h3>
               <div className="space-y-3">
-                {report.issues.map((issue) => (
-                  <Card
-                    key={issue.field}
-                    className="border-border bg-card/50 overflow-hidden"
-                  >
-                    <button
-                      onClick={() => toggleIssue(issue.field)}
-                      className="w-full p-4 flex items-center justify-between hover:bg-card/80 transition-colors"
+                {groups.map((group) => {
+                  const isExpanded = expandedGroups.includes(group.label);
+                  return (
+                    <Card
+                      key={group.label}
+                      className={`border overflow-hidden ${getSeverityGroupStyle(group.severity)}`}
                     >
-                      <div className="flex items-center gap-3 flex-1">
-                        {getSeverityIcon(issue.severity)}
-                        <div className="text-left">
-                          <p className="font-semibold text-foreground">{issue.field}</p>
-                          <p className="text-sm text-foreground/70">
-                            {issue.count} record{issue.count !== 1 ? 's' : ''} affected ({issue.percentage.toFixed(0)}%)
-                          </p>
-                        </div>
-                      </div>
-                      <ChevronDown
-                        className={`w-5 h-5 text-foreground/50 transition-transform ${
-                          expandedIssues.includes(issue.field) ? 'rotate-180' : ''
-                        }`}
-                      />
-                    </button>
-
-                    {expandedIssues.includes(issue.field) && (
-                      <div className="border-t border-border bg-background/50 p-4 space-y-3">
-                        <div>
-                          <p className="text-sm font-medium text-foreground mb-2">Suggestion:</p>
-                          <p className="text-sm text-foreground/70">{issue.suggestion}</p>
-                        </div>
-                        {issue.examples.length > 0 && (
-                          <div>
-                            <p className="text-sm font-medium text-foreground mb-2">Examples:</p>
-                            <div className="bg-muted rounded p-2 text-xs text-foreground/70 space-y-1 max-h-24 overflow-y-auto">
-                              {issue.examples.map((example, idx) => (
-                                <div key={idx}>• {example}</div>
-                              ))}
-                            </div>
+                      {/* Group header — clicking toggles all issues in the group */}
+                      <button
+                        onClick={() => toggleGroup(group.label)}
+                        className="w-full p-4 flex items-center justify-between hover:bg-black/5 transition-colors"
+                      >
+                        <div className="flex items-center gap-3">
+                          {getSeverityIcon(group.severity)}
+                          <div className="text-left">
+                            <p className="font-semibold text-foreground">{group.label}</p>
+                            <p className="text-xs text-foreground/60">
+                              {group.issues.length} issue type{group.issues.length !== 1 ? 's' : ''},{' '}
+                              {group.count} occurrence{group.count !== 1 ? 's' : ''}
+                            </p>
                           </div>
-                        )}
-                      </div>
-                    )}
-                  </Card>
-                ))}
+                        </div>
+                        <ChevronDown
+                          className={`w-5 h-5 text-foreground/50 transition-transform ${
+                            isExpanded ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {isExpanded && (
+                        <div className="border-t border-border/50 divide-y divide-border/30">
+                          {group.issues.map((issue, idx) => (
+                            <div key={idx} className="p-4 bg-background/40 space-y-2">
+                              <div className="flex items-start gap-2">
+                                {getSeverityIcon(issue.severity)}
+                                <div className="flex-1">
+                                  <p className="font-medium text-sm text-foreground">{issue.field}</p>
+                                  <p className="text-xs text-foreground/60 mt-0.5">{issue.suggestion}</p>
+                                </div>
+                                <span className="text-xs text-foreground/50 shrink-0">
+                                  {issue.count} record{issue.count !== 1 ? 's' : ''}
+                                  {issue.percentage > 0 ? ` (${issue.percentage}%)` : ''}
+                                </span>
+                              </div>
+                              {issue.examples.length > 0 && (
+                                <div className="pl-6">
+                                  <div className="bg-muted rounded p-2 text-xs text-foreground/70 space-y-1 max-h-24 overflow-y-auto">
+                                    {issue.examples.map((example, eIdx) => (
+                                      <div key={eIdx}>• {example}</div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </Card>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -197,7 +267,7 @@ export function CSVValidationReportModal({
         {/* Footer */}
         <div className="sticky bottom-0 bg-card border-t border-border p-6 flex gap-3 justify-end">
           <Button variant="outline" onClick={onClose} disabled={isLoading}>
-            Cancel
+            Dismiss
           </Button>
           <Button
             onClick={onProceed}

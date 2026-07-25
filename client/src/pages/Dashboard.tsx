@@ -2,17 +2,20 @@ import { useState, useMemo, useRef, useEffect } from 'react';
 import { useLocation } from 'wouter';
 import { useTransactionData } from '@/contexts/TransactionDataContext';
 import { formatCurrency } from '@/lib/formatUtils';
+import { hasActionableIssues } from '@/lib/csvValidation';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Slider } from '@/components/ui/slider';
 import { TxDrillModal, DrillTarget } from '@/components/TxDrillModal';
 import { AgentDetailModal } from '@/components/AgentDetailModal';
+import { CSVValidationReportModal } from '@/components/CSVValidationReportModal';
 import { useAgentDetail } from '@/hooks/useAgentDetail';
 import {
   FileText, AlertCircle, TrendingUp, Users, Clock, X,
   DollarSign, BarChart2, Activity, CheckCircle2, Trophy,
   ArrowUpRight, ArrowDownRight, Minus, Target, Home, Pencil, Check,
+  ClipboardList,
 } from 'lucide-react';
 
 const Q2_TARGET_KEY = 'quarterly-gci-target';
@@ -178,7 +181,11 @@ function isArchived(r: { loopStatus?: string }) {
 
 export default function Dashboard() {
   const [, setLocation] = useLocation();
-  const { filteredRecords, metrics, agentMetrics, hasData, activateDemoMode } = useTransactionData();
+  const {
+    filteredRecords, metrics, agentMetrics, hasData, activateDemoMode,
+    validationReport, setValidationReport, setShowValidationBanner,
+    showValidationReport, setShowValidationReport,
+  } = useTransactionData();
   const { agentTarget, openAgent, closeAgent } = useAgentDetail();
 
   const [drillTarget, setDrillTarget] = useState<DrillTarget | null>(null);
@@ -570,6 +577,51 @@ export default function Dashboard() {
           </div>
         ))}
       </div>
+
+      {/* ── Data quality badge — persists until dismissed or a new upload is validated ── */}
+      {validationReport && hasActionableIssues(validationReport) && (
+        <div className="flex items-center gap-3 px-4 py-3 bg-yellow-500/10 border border-yellow-500/30 rounded-lg text-sm">
+          <AlertCircle className="w-4 h-4 text-yellow-500 shrink-0" />
+          <span className="flex-1 text-foreground">
+            {validationReport.criticalIssues} error{validationReport.criticalIssues !== 1 ? 's' : ''},{' '}
+            {validationReport.warnings} warning{validationReport.warnings !== 1 ? 's' : ''} on last upload —{' '}
+            <button
+              onClick={() => setShowValidationReport(true)}
+              className="underline text-yellow-600 hover:text-yellow-500"
+            >
+              View Report →
+            </button>
+          </span>
+          <button
+            onClick={() => setValidationReport(null)}
+            className="text-muted-foreground hover:text-foreground"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Persistent, low-key entry point to the data quality report — visible
+          whenever a report exists, even if it's info-only and the badge above
+          is suppressed (zero errors/warnings) or dismissed. */}
+      {validationReport && validationReport.issues.length > 0 && (
+        <div className="flex justify-end">
+          <button
+            onClick={() => setShowValidationReport(true)}
+            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
+          >
+            <ClipboardList className="w-3.5 h-3.5" />
+            Data Quality Report
+          </button>
+        </div>
+      )}
+
+      <CSVValidationReportModal
+        isOpen={showValidationReport}
+        report={validationReport}
+        onClose={() => setShowValidationReport(false)}
+        onProceed={() => setShowValidationReport(false)}
+      />
 
       {/* ── 4. PIPELINE BREAKDOWN + PROJECTED TO CLOSE ── */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
