@@ -1,0 +1,41 @@
+# Keeps the free-plan Supabase project from auto-pausing.
+# Supabase pauses free projects after ~7 days of low database activity;
+# one tiny read a day is enough. Costs $0 on a public repo.
+#
+# Needs two repository secrets (Settings > Secrets and variables > Actions):
+#   SUPABASE_URL       your project URL, e.g. https://<ref>.supabase.co
+#   SUPABASE_ANON_KEY  the publishable (or legacy anon) key
+#
+# Note: GitHub disables scheduled workflows in public repos after 60 days
+# with no commits. Re-enable it from the Actions tab if that happens.
+name: Supabase keep-awake
+
+on:
+  schedule:
+    - cron: "17 14 * * *" # daily, ~9:17 AM Eastern
+  workflow_dispatch: {}
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ping Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::error::Add the SUPABASE_URL and SUPABASE_ANON_KEY repository secrets."
+            exit 1
+          fi
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            "${SUPABASE_URL%/}/rest/v1/users?select=id&limit=1")
+          echo "Supabase answered HTTP $code"
+          if [ "$code" != "200" ]; then
+            echo "::error::Supabase ping failed (HTTP $code). Is the project paused?"
+            exit 1
+          fi
